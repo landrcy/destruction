@@ -158,6 +158,42 @@ export class SoundEngine {
     src.stop(now + 0.3);
   }
 
+  playSonic() {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(260, now);
+    osc.frequency.exponentialRampToValueAtTime(34, now + 0.52);
+    g.gain.setValueAtTime(0.5, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.56);
+    osc.connect(g);
+    g.connect(this.master);
+    osc.start(now);
+    osc.stop(now + 0.6);
+  }
+
+  playDrill() {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(95, now);
+    osc.frequency.linearRampToValueAtTime(145, now + 0.22);
+    const f = this.ctx.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.value = 420;
+    g.gain.setValueAtTime(0.18, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    osc.connect(f);
+    f.connect(g);
+    g.connect(this.master);
+    osc.start(now);
+    osc.stop(now + 0.25);
+  }
+
   playGlass() {
     if (this.muted || !this.ctx) return;
     const now = this.ctx.currentTime;

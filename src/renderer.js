@@ -179,6 +179,11 @@ export class IsoRenderer {
       const sx = b.x + (b.sagX || 0) + (bldg ? bldg.swayX * swayScale : 0);
       const sy = b.y + (b.sagY || 0) + (bldg ? bldg.swayY * swayScale : 0);
       const sz = Math.max(0, b.z + (b.sagZ || 0));
+
+      // Fast frustum cull when zoomed into the 72x72 megalopolis
+      const sp = camera.project(sx, sy, sz + b.h * 0.5);
+      if (sp.x < -75 || sp.x > w + 75 || sp.y < -90 || sp.y > h + 90) continue;
+
       const jitter =
         b.buckling > 0 || (b.collapsing && b.collapseTimer < 0.12)
           ? Math.sin(this.time * 75 + b.id) * 0.045
@@ -225,9 +230,10 @@ export class IsoRenderer {
       });
     }
 
-    // Falling shells
+    // Falling shells / meteors / bunker drills
     for (let i = 0; i < weapons.shells.length; i++) {
       const s = weapons.shells[i];
+      if (s.t < 0) continue;
       drawList.push({
         kind: 'shell',
         depth: camera.depth(s.x, s.y, s.z) + 0.5,
@@ -299,8 +305,11 @@ export class IsoRenderer {
       }
     }
 
-    // 8. Foreground weapon overlays: Railgun beams, C4, Orbital Laser, Jets, Singularities, Mushrooms, Hold-to-Aim
+    // 8. Foreground weapon overlays: Railgun beams, Shock Walls, Plasma Saw, Bunker Drills, C4, Orbital Laser, Jets, Singularities, Mushrooms, Hold-to-Aim
     this._drawRailBeams(ctx, weapons, camera, theme);
+    this._drawSonicWalls(ctx, weapons, camera, theme);
+    this._drawSawOverlay(ctx, weapons, camera, theme);
+    this._drawDrills(ctx, weapons, camera, theme);
     this._drawC4Overlay(ctx, weapons, camera, theme);
     this._drawLaserOverlay(ctx, weapons, camera, theme);
     this._drawJetsOverlay(ctx, weapons, camera, theme);
@@ -1069,6 +1078,89 @@ export class IsoRenderer {
     }
   }
 
+  _drawSonicWalls(ctx, weapons, camera, theme) {
+    for (const sw of weapons.sonicWalls) {
+      const alpha = clamp(1 - sw.age / sw.duration, 0, 1);
+      const perpX = -sw.ny;
+      const perpY = sw.nx;
+      const hw = sw.halfWidth;
+      ctx.save();
+      for (const zOff of [0.6, 3.2, 6.2]) {
+        const left = camera.project(sw.x - perpX * hw, sw.y - perpY * hw, zOff);
+        const mid = camera.project(sw.x + sw.nx * 1.4, sw.y + sw.ny * 1.4, zOff);
+        const right = camera.project(sw.x + perpX * hw, sw.y + perpY * hw, zOff);
+
+        ctx.strokeStyle = zOff === 3.2 ? theme.vermilion : theme.ink;
+        ctx.globalAlpha = alpha * (zOff === 3.2 ? 0.92 : 0.55);
+        ctx.lineWidth = zOff === 3.2 ? 3.0 : 1.5;
+        ctx.beginPath();
+        ctx.moveTo(left.x, left.y);
+        ctx.quadraticCurveTo(mid.x, mid.y, right.x, right.y);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  _drawSawOverlay(ctx, weapons, camera, theme) {
+    if (weapons.saw.trail.length > 1) {
+      ctx.save();
+      ctx.strokeStyle = theme.vermilion;
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      for (let i = 0; i < weapons.saw.trail.length; i++) {
+        const t = weapons.saw.trail[i];
+        const pt = camera.project(t.x, t.y, t.z);
+        if (i === 0) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+    if (!weapons.saw.active) return;
+
+    const a = camera.project(weapons.saw.ox, weapons.saw.oy, weapons.saw.z);
+    const b = camera.project(weapons.saw.x, weapons.saw.y, weapons.saw.z);
+    ctx.save();
+    ctx.strokeStyle = theme.vermilion;
+    ctx.globalAlpha = 0.38;
+    ctx.lineWidth = 8;
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = 3.2;
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = theme.vermilion;
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(b.x, b.y, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.restore();
+  }
+
+  _drawDrills(ctx, weapons, camera, theme) {
+    for (const dr of weapons.drills) {
+      const pt = camera.project(dr.x, dr.y, dr.z);
+      const pulse = 5 + Math.sin(this.time * 48) * 2.5;
+      ctx.save();
+      ctx.strokeStyle = theme.vermilion;
+      ctx.lineWidth = 1.8;
+      this._strokeIsoCircle(ctx, camera, dr.x, dr.y, dr.z, 1.3 + (dr.age / dr.duration) * 1.4, 18);
+      ctx.fillStyle = theme.vermilion;
+      ctx.strokeStyle = theme.ink;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
   _drawRam(ctx, r, camera, theme) {
     for (let i = 0; i < r.trail.length; i++) {
       const tr = r.trail[i];
@@ -1448,14 +1540,14 @@ export class IsoRenderer {
       return;
     }
 
-    // Live head-on sightline while hovering Railgun / Rockets / Autocannon!
-    if ((w.id === 'railgun' || w.id === 'rockets' || w.id === 'autocannon') && hover) {
+    // Live head-on sightline while hovering Railgun / Rockets / Autocannon / Shock Wall / Plasma Saw!
+    if ((w.id === 'railgun' || w.id === 'rockets' || w.id === 'autocannon' || w.id === 'shockwave' || w.id === 'saw') && hover) {
       const fwd = camera.forwardHorizontal();
       const tz = Math.max(0.55, hover.z);
-      const pFrom = camera.project(hover.x - fwd.x * 16, hover.y - fwd.y * 16, tz + 0.6);
+      const pFrom = camera.project(hover.x - fwd.x * 18, hover.y - fwd.y * 18, tz + 0.6);
       const pTo = camera.project(hover.x, hover.y, tz);
-      ctx.strokeStyle = weapons.cannon.active ? theme.vermilion : theme.inkSoft;
-      ctx.lineWidth = weapons.cannon.active ? 1.8 : 1.1;
+      ctx.strokeStyle = weapons.cannon.active || weapons.saw.active ? theme.vermilion : theme.inkSoft;
+      ctx.lineWidth = weapons.cannon.active || weapons.saw.active ? 1.8 : 1.1;
       ctx.setLineDash([4, 5]);
       ctx.beginPath();
       ctx.moveTo(pFrom.x, pFrom.y);
@@ -1464,8 +1556,8 @@ export class IsoRenderer {
       ctx.setLineDash([]);
     }
 
-    // Incoming parabolic drop arc preview when holding Shell or Nova!
-    if (weapons.aiming && (w.id === 'artillery' || w.id === 'nuke')) {
+    // Incoming parabolic drop arc preview when holding Shell, Bunker Drill, or Nova!
+    if (weapons.aiming && (w.id === 'artillery' || w.id === 'bunker' || w.id === 'nuke')) {
       const pTop = camera.project(target.x - 4.5, target.y - 4.5, target.z + 24);
       const pMid = camera.project(target.x - 1.8, target.y - 1.8, target.z + 15);
       const pEnd = camera.project(target.x, target.y, target.z);

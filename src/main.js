@@ -48,15 +48,19 @@ const elThemeBtn = document.getElementById('btn-theme');
 const elAudioBtn = document.getElementById('btn-audio');
 const elDock = document.getElementById('weapon-dock');
 
-// Crisp minimalist architectural line-art icons for all 11 weapons
+// Crisp minimalist architectural line-art icons for all 15 weapons
 const WEAPON_ICONS = {
   railgun: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h16"/><path d="M14 8l6 4-6 4"/><path d="M6 8v8M10 9v6"/></svg>`,
   rockets: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16l9-9 5-1-1 5-9 9-4-4z"/><path d="M9 11l4 4"/><path d="M3 21l3-3"/></svg>`,
   autocannon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h9M3 12h13M3 16h9"/><path d="M17 8l4 4-4 4"/></svg>`,
   wrecking: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="14.5" cy="13.5" r="5.5"/><path d="M4 8l5.5 2.5M3 13l4.5 1M5 17.5l4-1"/></svg>`,
+  shockwave: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6c3.5 3.2 3.5 8.8 0 12"/><path d="M11 4c4.5 4.2 4.5 11.8 0 16"/><path d="M16 3c5.2 4.8 5.2 13.2 0 18"/></svg>`,
+  saw: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h20"/><path d="M6 9l2 3-2 3M12 9l2 3-2 3M18 9l2 3-2 3"/></svg>`,
   artillery: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/></svg>`,
+  bunker: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6v8l-3 9-3-9V3z"/><path d="M9 7h6M9 11h6"/></svg>`,
   c4: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="7" width="16" height="11" rx="1.5"/><path d="M9 7V5a3 3 0 0 1 6 0v2"/><circle cx="12" cy="12.5" r="2" fill="currentColor"/></svg>`,
   laser: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v14"/><path d="M8 16l4 5 4-5"/><path d="M5 20h14"/></svg>`,
+  meteors: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="16" r="4"/><path d="M11 13l9-9M7 11l7-7M13 17l6-6"/></svg>`,
   quake: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M2 13h4l2.5-6 3.5 11 3-8 2 3h5"/></svg>`,
   carpet: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 12-8-3-8 3 8-12z"/><path d="M9 19v2M12 18v3M15 19v2"/></svg>`,
   vortex: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2.2" fill="currentColor"/><ellipse cx="12" cy="12" rx="9" ry="4" transform="rotate(-22 12 12)"/><ellipse cx="12" cy="12" rx="6.5" ry="2.8" transform="rotate(28 12 12)"/></svg>`,
@@ -246,6 +250,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (activePointers.size === 2) {
     weapons.aiming = false;
     weapons.laser.active = false;
+    weapons.saw.active = false;
     weapons.cannon.active = false;
     audio.stopLaser();
     const pts = Array.from(activePointers.values());

@@ -1,12 +1,12 @@
-// Procedural Minimalist Megacity Generator — Large Architectural Skyline & Clean Silhouettes
+// Procedural Minimalist Megalopolis Generator — Massive 72x72 Architectural Skyline
 import { mulberry32 } from './math.js';
 
-export const WORLD_HALF = 26; // Expanded 52x52 megacity (~2.7x area!)
+export const WORLD_HALF = 36; // Sprawling 72x72 megalopolis (~1.9x larger again!)
 
 export const MATERIALS = {
   concrete: {
     name: 'concrete',
-    hp: 360,
+    hp: 250,
     mass: 1.25,
     loadCap: 10.5,
     value: 480000,
@@ -15,7 +15,7 @@ export const MATERIALS = {
   },
   glass: {
     name: 'glass',
-    hp: 155,
+    hp: 110,
     mass: 0.78,
     loadCap: 6.8,
     value: 660000,
@@ -24,7 +24,7 @@ export const MATERIALS = {
   },
   steel: {
     name: 'steel',
-    hp: 560,
+    hp: 380,
     mass: 1.45,
     loadCap: 16.5,
     value: 820000,
@@ -33,7 +33,7 @@ export const MATERIALS = {
   },
   plaster: {
     name: 'plaster',
-    hp: 270,
+    hp: 185,
     mass: 1.0,
     loadCap: 8.5,
     value: 360000,
@@ -42,7 +42,7 @@ export const MATERIALS = {
   },
   bridge: {
     name: 'bridge',
-    hp: 440,
+    hp: 300,
     mass: 1.35,
     loadCap: 15.0,
     value: 540000,
@@ -51,7 +51,7 @@ export const MATERIALS = {
   },
   foliage: {
     name: 'foliage',
-    hp: 55,
+    hp: 40,
     mass: 0.25,
     loadCap: 2.2,
     value: 20000,
@@ -60,7 +60,7 @@ export const MATERIALS = {
   },
   accent: {
     name: 'accent',
-    hp: 310,
+    hp: 215,
     mass: 1.1,
     loadCap: 9.2,
     value: 440000,
@@ -70,10 +70,10 @@ export const MATERIALS = {
 };
 
 export const CITY_PRESETS = [
-  { id: 'metropolis', label: 'METROPOLIS CORE' },
+  { id: 'metropolis', label: 'MEGALOPOLIS CORE' },
   { id: 'riverfront', label: 'GRAND RIVERFRONT' },
   { id: 'citadel', label: 'SKYBRIDGE CITADEL' },
-  { id: 'megablocks', label: 'BRUTALIST DISTRICT' },
+  { id: 'megablocks', label: 'BRUTALIST EXPANSE' },
 ];
 
 let nextBlockId = 1;
@@ -81,7 +81,7 @@ let nextBuildingId = 1;
 
 function makeBlock(opts) {
   const mat = MATERIALS[opts.material] || MATERIALS.concrete;
-  const baseScale = opts.gz === 0 && opts.material !== 'foliage' ? 1.35 : 1.0;
+  const baseScale = opts.gz === 0 && opts.material !== 'foliage' ? 1.15 : 1.0;
   const maxHp = Math.round(mat.hp * (opts.hpScale || 1) * baseScale);
   return {
     id: nextBlockId++,
@@ -136,31 +136,31 @@ export function generateCity(seed, presetId = 'metropolis') {
   const roads = [];
   const parks = [];
   const cars = [];
-  const river = { enabled: false, axis: 'y', pos: 0, width: 4.2 };
+  const river = { enabled: false, axis: 'y', pos: 6, width: 4.8 };
 
-  // Wide 5x5 grand avenue grid across [-26, +26] -> 16 large city blocks!
-  const aveX = [-15, -5, 5, 15];
-  const aveY = [-15, -5, 5, 15];
+  // Massive 6x6 grand avenue grid across [-36, +36] -> up to 36 distinct urban blocks!
+  const aveX = [-24, -14, -4, 6, 16, 26];
+  const aveY = [-24, -14, -4, 6, 16, 26];
 
   if (presetId === 'riverfront') {
     river.enabled = true;
     river.axis = rand() > 0.5 ? 'x' : 'y';
-    river.pos = 5;
-    river.width = 4.4;
+    river.pos = 6;
+    river.width = 4.8;
   } else if (presetId === 'megablocks') {
     river.enabled = true;
     river.axis = 'y';
-    river.pos = 15;
-    river.width = 4.6;
+    river.pos = 16;
+    river.width = 5.0;
   }
 
   for (const rx of aveX) {
-    if (river.enabled && river.axis === 'x' && Math.abs(rx - river.pos) < 2.6) continue;
-    roads.push({ axis: 'x', pos: rx, width: 2.4 });
+    if (river.enabled && river.axis === 'x' && Math.abs(rx - river.pos) < 3.0) continue;
+    roads.push({ axis: 'x', pos: rx, width: 2.5 });
   }
   for (const ry of aveY) {
-    if (river.enabled && river.axis === 'y' && Math.abs(ry - river.pos) < 2.6) continue;
-    roads.push({ axis: 'y', pos: ry, width: 2.4 });
+    if (river.enabled && river.axis === 'y' && Math.abs(ry - river.pos) < 3.0) continue;
+    roads.push({ axis: 'y', pos: ry, width: 2.5 });
   }
 
   function isClearCell(x, y) {
@@ -173,7 +173,7 @@ export function generateCity(seed, presetId = 'metropolis') {
     }
     if (river.enabled) {
       const coord = river.axis === 'x' ? x : y;
-      if (Math.abs(coord - river.pos) < river.width * 0.5 + 0.7) return false;
+      if (Math.abs(coord - river.pos) < river.width * 0.5 + 0.75) return false;
     }
     return true;
   }
@@ -194,7 +194,7 @@ export function generateCity(seed, presetId = 'metropolis') {
     for (const b of bBlocks) blocks.push(b);
   }
 
-  // Grand multi-pier bridges across river
+  // Multi-pier grand bridges across river
   if (river.enabled) {
     for (const r of roads) {
       if (r.axis === river.axis) continue;
@@ -248,33 +248,31 @@ export function generateCity(seed, presetId = 'metropolis') {
     }
   }
 
-  // Build monumental procedural skyscraper / architectural volume with multi-tier setbacks & hollow/structural core
+  // Hollow-core architectural skyscraper with multi-tier setbacks & spires (fast & iconic!)
   function buildTower(x0, y0, w, d, floors, material, style, setback = true) {
     const bId = nextBuildingId++;
     const bBlocks = [];
     const swayPhase = rand() * Math.PI * 2;
-    const coreMat = floors >= 10 ? 'steel' : material;
+    const coreMat = floors >= 11 ? 'steel' : material;
 
     for (let z = 0; z < floors; z++) {
       let insetX = 0;
       let insetY = 0;
       if (setback && floors >= 9) {
-        if (z >= Math.floor(floors * 0.58) && w >= 4) insetX = 1;
-        if (z >= Math.floor(floors * 0.72) && d >= 4) insetY = 1;
-        if (z >= Math.floor(floors * 0.85) && w >= 5) insetX = 2;
+        if (z >= Math.floor(floors * 0.56) && w >= 4) insetX = 1;
+        if (z >= Math.floor(floors * 0.7) && d >= 4) insetY = 1;
+        if (z >= Math.floor(floors * 0.84) && w >= 5) insetX = 2;
       }
 
       for (let ix = insetX; ix < w - insetX; ix++) {
         for (let iy = insetY; iy < d - insetY; iy++) {
           const isEdge =
             ix === insetX || ix === w - 1 - insetX || iy === insetY || iy === d - 1 - insetY;
-          // Keep solid outer shell + steel structural core columns (realistic hollow office interiors + fast perf!)
           const isCore =
             !isEdge &&
             ((ix === Math.floor(w * 0.5) && iy === Math.floor(d * 0.5)) ||
               z === floors - 1 ||
-              z === 0 ||
-              z % 4 === 0);
+              z === 0);
           if (!isEdge && !isCore) continue;
 
           const mat = !isEdge ? coreMat : material;
@@ -301,11 +299,10 @@ export function generateCity(seed, presetId = 'metropolis') {
       }
     }
 
-    // Minimalist rooftop penthouse & needle spire on tall towers
-    if (floors >= 9 && rand() > 0.2) {
+    if (floors >= 10 && rand() > 0.25) {
       const cx = x0 + Math.floor(w * 0.5);
       const cy = y0 + Math.floor(d * 0.5);
-      const spireSteps = floors >= 14 ? 3 : 2;
+      const spireSteps = floors >= 16 ? 3 : 2;
       for (let s = 0; s < spireSteps; s++) {
         const size = s === 0 ? 0.68 : s === 1 ? 0.34 : 0.18;
         bBlocks.push(
@@ -319,7 +316,7 @@ export function generateCity(seed, presetId = 'metropolis') {
             z: (floors + s) * 0.94,
             w: size,
             d: size,
-            h: s === 0 ? 0.78 : 1.05,
+            h: s === 0 ? 0.78 : 1.08,
             material: 'steel',
             style: s === 0 ? 'solid' : 'spire',
             swayPhase,
@@ -329,14 +326,14 @@ export function generateCity(seed, presetId = 'metropolis') {
       }
     }
 
-    registerBuilding(bId, bBlocks, floors >= 13 ? 'Supertall' : 'Tower');
+    registerBuilding(bId, bBlocks, floors >= 15 ? 'Supertall' : 'Tower');
   }
 
-  // Grand Skybridge Twin Supertalls (7x5 footprint, 15-18 floors with double-deck skybridge!)
+  // Grand Skybridge Citadel landmark (twin 18-22 floor supertalls with double skybridges!)
   function buildSkybridgeLandmark(minX, minY, pw, pd) {
     const bId = nextBuildingId++;
     const bBlocks = [];
-    const h1 = 15 + Math.floor(rand() * 4);
+    const h1 = 17 + Math.floor(rand() * 5);
     const swayPhase = rand() * Math.PI * 2;
     const t1x = minX;
     const t2x = minX + pw - 2;
@@ -370,8 +367,7 @@ export function generateCity(seed, presetId = 'metropolis') {
       }
     }
 
-    // Two elevated architectural skybridges connecting the supertalls
-    const bridges = [Math.floor(h1 * 0.48), Math.floor(h1 * 0.76)];
+    const bridges = [Math.floor(h1 * 0.45), Math.floor(h1 * 0.74)];
     for (const bz of bridges) {
       for (let bx = t1x + 2; bx < t2x; bx++) {
         for (let iy = 0; iy < Math.min(2, td); iy++) {
@@ -400,7 +396,6 @@ export function generateCity(seed, presetId = 'metropolis') {
     registerBuilding(bId, bBlocks, 'Skybridge Citadel');
   }
 
-  // Partition into 25 large parcels (5x5 grid between avenues)
   const xBounds = [-WORLD_HALF + 1, ...aveX, WORLD_HALF - 1];
   const yBounds = [-WORLD_HALF + 1, ...aveY, WORLD_HALF - 1];
   let landmarkBuilt = false;
@@ -431,8 +426,12 @@ export function generateCity(seed, presetId = 'metropolis') {
       const centerY = (minY + maxY) * 0.5;
       const distCenter = Math.hypot(centerX, centerY);
 
-      // 2 Scenic Minimalist Urban Parks with trees & obelisk monument
-      if ((xi === 2 && yi === 3) || (presetId !== 'citadel' && xi === 1 && yi === 1)) {
+      // 3 Scenic Minimalist Urban Parks with trees & obelisk monuments
+      if (
+        (xi === 3 && yi === 4) ||
+        (xi === 1 && yi === 2) ||
+        (presetId !== 'citadel' && xi === 5 && yi === 1)
+      ) {
         parks.push({ minX: minX - 0.5, maxX: maxX + 0.5, minY: minY - 0.5, maxY: maxY + 0.5 });
         const obX = Math.round(centerX);
         const obY = Math.round(centerY);
@@ -461,7 +460,7 @@ export function generateCity(seed, presetId = 'metropolis') {
         for (let x = minX; x <= maxX; x++) {
           for (let y = minY; y <= maxY; y++) {
             if (Math.abs(x - obX) <= 1 && Math.abs(y - obY) <= 1) continue;
-            if ((x + y) % 2 === 0 && rand() > 0.35) {
+            if ((x + y) % 2 === 0 && rand() > 0.42) {
               const tId = nextBuildingId++;
               registerBuilding(
                 tId,
@@ -503,46 +502,43 @@ export function generateCity(seed, presetId = 'metropolis') {
         continue;
       }
 
-      // Landmark Skybridge Citadel in downtown core
-      if (!landmarkBuilt && xi === 2 && yi === 2 && pw >= 6 && pd >= 5) {
+      // Landmark Skybridge Citadel in downtown heart
+      if (!landmarkBuilt && xi === 3 && yi === 3 && pw >= 6 && pd >= 5) {
         landmarkBuilt = true;
         buildSkybridgeLandmark(minX, minY, pw, pd);
         continue;
       }
 
-      // Massive Architectural Megastructures & High-Rises!
+      // Massive Architectural Megastructures, Supertalls & Urban Districts
       const mats = ['concrete', 'glass', 'plaster', 'steel', 'accent'];
       const pickMat = () => mats[Math.floor(rand() * mats.length)];
-      const coreBonus = Math.max(0, 14 - distCenter * 0.45);
+      const coreBonus = Math.max(0, 18 - distCenter * 0.42);
       const roll = rand();
 
-      if (presetId === 'megablocks' || (pw >= 6 && pd >= 6 && roll < 0.42)) {
-        // One massive 5x5 or 5x4 iconic megatower / supertall occupying the whole block!
+      if (presetId === 'megablocks' || (pw >= 6 && pd >= 6 && roll < 0.48)) {
         const bw = Math.min(pw, 4 + Math.floor(rand() * 2));
         const bd = Math.min(pd, 4 + Math.floor(rand() * 2));
         const ox = minX + Math.floor((pw - bw) * 0.5);
         const oy = minY + Math.floor((pd - bd) * 0.5);
         const floors = clampFloors(
-          Math.round(8 + coreBonus * 0.8 + rand() * 5),
-          6,
-          presetId === 'megablocks' ? 14 : 20
+          Math.round(7 + coreBonus * 0.85 + rand() * 5),
+          5,
+          presetId === 'megablocks' ? 16 : 23
         );
-        const mat = distCenter < 11 ? (rand() > 0.35 ? 'glass' : 'steel') : pickMat();
+        const mat = distCenter < 14 ? (rand() > 0.35 ? 'glass' : 'steel') : pickMat();
         buildTower(ox, oy, bw, bd, floors, mat, rand() > 0.45 ? 'windows' : 'vertical', true);
-      } else if (pw >= 6 && roll < 0.78) {
-        // Two large companion towers side-by-side (e.g. 3x5 + 3x4)
+      } else if (pw >= 6 && roll < 0.8) {
         const leftW = 3;
         const rightW = Math.min(3, pw - leftW - 1);
-        const f1 = clampFloors(Math.round(7 + coreBonus * 0.72 + rand() * 5), 5, 18);
-        const f2 = clampFloors(Math.round(5 + coreBonus * 0.55 + rand() * 4), 4, 14);
+        const f1 = clampFloors(Math.round(6 + coreBonus * 0.72 + rand() * 5), 4, 19);
+        const f2 = clampFloors(Math.round(4 + coreBonus * 0.55 + rand() * 4), 4, 15);
         buildTower(minX, minY, leftW, Math.min(5, pd), f1, pickMat(), rand() > 0.5 ? 'windows' : 'vertical', f1 >= 10);
         if (rightW >= 2) {
           buildTower(minX + leftW + 1, minY + (pd >= 5 ? 1 : 0), rightW, Math.min(4, pd - 1), f2, pickMat(), 'windows', f2 >= 10);
         }
       } else {
-        // Wide architectural slab (6x3) + flanking mid-rise
         const slabD = Math.min(3, pd);
-        const f1 = clampFloors(Math.round(6 + coreBonus * 0.6 + rand() * 5), 4, 15);
+        const f1 = clampFloors(Math.round(5 + coreBonus * 0.62 + rand() * 5), 4, 16);
         buildTower(minX, minY, Math.min(6, pw), slabD, f1, pickMat(), rand() > 0.5 ? 'windows' : 'solid', f1 >= 10);
         if (pd - slabD >= 3) {
           const f2 = clampFloors(Math.round(4 + coreBonus * 0.35 + rand() * 3), 3, 10);
@@ -552,12 +548,12 @@ export function generateCity(seed, presetId = 'metropolis') {
     }
   }
 
-  // Minimalist moving traffic across avenues
+  // Minimalist moving traffic across the 12 grand avenues
   for (const r of roads) {
     const carCount = 4 + Math.floor(rand() * 2);
     for (let i = 0; i < carCount; i++) {
       const dir = i % 2 === 0 ? 1 : -1;
-      const laneOffset = dir * 0.48;
+      const laneOffset = dir * 0.5;
       const along = -WORLD_HALF + 2 + rand() * (WORLD_HALF * 2 - 4);
       cars.push({
         axis: r.axis,
@@ -570,7 +566,7 @@ export function generateCity(seed, presetId = 'metropolis') {
         vx: 0,
         vy: 0,
         vz: 0,
-        speed: 1.8 + rand() * 1.3,
+        speed: 1.9 + rand() * 1.4,
         alive: true,
         launched: false,
         rx: 0,
