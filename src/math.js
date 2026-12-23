@@ -190,12 +190,15 @@ export class IsoCamera {
       const b = blocks[i];
       if (!b.alive) continue;
 
-      const minX = b.x - b.w * 0.5;
-      const maxX = b.x + b.w * 0.5;
-      const minY = b.y - b.d * 0.5;
-      const maxY = b.y + b.d * 0.5;
-      const minZ = b.z;
-      const maxZ = b.z + b.h;
+      const bx = b.x + (b.sagX || 0);
+      const by = b.y + (b.sagY || 0);
+      const bz = b.z + (b.sagZ || 0);
+      const minX = bx - b.w * 0.5;
+      const maxX = bx + b.w * 0.5;
+      const minY = by - b.d * 0.5;
+      const maxY = by + b.d * 0.5;
+      const minZ = bz;
+      const maxZ = bz + b.h;
 
       const tx1 = (minX - ox) * invX;
       const tx2 = (maxX - ox) * invX;

@@ -150,7 +150,14 @@ export class IsoRenderer {
     const blockGrid = world.blockGrid;
 
     const sameFootprint = (a, b) =>
-      b && b.alive && b.buildingId === a.buildingId && Math.abs(b.w - a.w) < 0.08 && Math.abs(b.d - a.d) < 0.08 && Math.abs(b.h - a.h) < 0.08;
+      b &&
+      b.alive &&
+      b.buildingId === a.buildingId &&
+      !!b.collapsing === !!a.collapsing &&
+      Math.abs((b.sagZ || 0) - (a.sagZ || 0)) < 0.08 &&
+      Math.abs(b.w - a.w) < 0.08 &&
+      Math.abs(b.d - a.d) < 0.08 &&
+      Math.abs(b.h - a.h) < 0.08;
 
     const blocks = world.city.blocks;
     for (let i = 0; i < blocks.length; i++) {
@@ -169,16 +176,21 @@ export class IsoRenderer {
 
       const bldg = world.city.buildings.get(b.buildingId);
       const swayScale = b.gz * 0.11;
-      const sx = b.x + (bldg ? bldg.swayX * swayScale : 0);
-      const sy = b.y + (bldg ? bldg.swayY * swayScale : 0);
-      const buckleJitter = b.buckling > 0 ? Math.sin(this.time * 75 + b.id) * 0.045 : 0;
-      const depth = camera.depth(sx, sy, b.z + b.h * 0.5);
+      const sx = b.x + (b.sagX || 0) + (bldg ? bldg.swayX * swayScale : 0);
+      const sy = b.y + (b.sagY || 0) + (bldg ? bldg.swayY * swayScale : 0);
+      const sz = Math.max(0, b.z + (b.sagZ || 0));
+      const jitter =
+        b.buckling > 0 || (b.collapsing && b.collapseTimer < 0.12)
+          ? Math.sin(this.time * 75 + b.id) * 0.045
+          : 0;
+      const depth = camera.depth(sx, sy, sz + b.h * 0.5);
       drawList.push({
         kind: 'block',
         depth,
         obj: b,
-        x: sx + buckleJitter,
-        y: sy - buckleJitter,
+        x: sx + jitter,
+        y: sy - jitter,
+        z: sz,
       });
     }
 
@@ -261,7 +273,7 @@ export class IsoRenderer {
       const item = drawList[i];
       switch (item.kind) {
         case 'block':
-          this._drawBlock(ctx, item.obj, item.x, item.y, camera, vd, theme, lineScale, blockGrid);
+          this._drawBlock(ctx, item.obj, item.x, item.y, item.z, camera, vd, theme, lineScale, blockGrid);
           break;
         case 'rubble':
           this._drawRubble(ctx, item.obj, camera, theme, lineScale);
@@ -606,7 +618,7 @@ export class IsoRenderer {
     ctx.stroke();
   }
 
-  _drawBlock(ctx, b, bx, by, camera, vd, theme, lineScale, blockGrid) {
+  _drawBlock(ctx, b, bx, by, bz, camera, vd, theme, lineScale, blockGrid) {
     const mat = MATERIALS[b.material] || MATERIALS.concrete;
     const palette = mat[this.themeName];
 
@@ -616,11 +628,18 @@ export class IsoRenderer {
     const x1 = bx + hw;
     const y0 = by - hd;
     const y1 = by + hd;
-    const z0 = b.z;
-    const z1 = b.z + b.h + 0.008;
+    const z0 = bz;
+    const z1 = bz + b.h + 0.008;
 
     const sameFootprint = (nb) =>
-      nb && nb.alive && nb.buildingId === b.buildingId && Math.abs(nb.w - b.w) < 0.08 && Math.abs(nb.d - b.d) < 0.08 && Math.abs(nb.h - b.h) < 0.08;
+      nb &&
+      nb.alive &&
+      nb.buildingId === b.buildingId &&
+      !!nb.collapsing === !!b.collapsing &&
+      Math.abs((nb.sagZ || 0) - (b.sagZ || 0)) < 0.08 &&
+      Math.abs(nb.w - b.w) < 0.08 &&
+      Math.abs(nb.d - b.d) < 0.08 &&
+      Math.abs(nb.h - b.h) < 0.08;
     const getNb = (dx, dy, dz) => {
       const nb = blockGrid.get(`${b.gx + dx},${b.gy + dy},${b.gz + dz}`);
       return sameFootprint(nb) ? nb : null;
@@ -643,9 +662,9 @@ export class IsoRenderer {
 
     const strokeW = 1.2 * lineScale;
     const seamW = 0.6 * lineScale;
-    const damaged = b.hp < b.maxHp * 0.78;
-    const critical = b.buckling > 0 || b.hp < b.maxHp * 0.36;
-    const inkColor = critical && b.buckling > 0 ? theme.vermilion : theme.ink;
+    const damaged = b.hp < b.maxHp * 0.8 || b.collapsing;
+    const critical = b.buckling > 0 || (b.collapsing && b.collapseTimer < 0.14) || b.hp < b.maxHp * 0.36;
+    const inkColor = (b.buckling > 0 || (b.collapsing && b.collapseTimer < 0.1)) ? theme.vermilion : theme.ink;
 
     const nbUp = getNb(0, 0, 1);
     const nbDn = getNb(0, 0, -1);

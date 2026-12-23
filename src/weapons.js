@@ -322,16 +322,15 @@ export class WeaponSystem {
           delay,
           maxDist: len + 6,
           traveled: 0,
-          radius: 2.55,
-          power: 175,
+          radius: 2.0,
+          power: 98,
           trail: [],
         });
       }
       if (this.audio) this.audio.playRocket();
     } else if (id === 'wrecking') {
       if (!vec.customDrag) {
-        // Quick click or short hold fires heavy sphere HEAD-ON into target!
-        const speed = 34;
+        const speed = 32;
         this.rams.push({
           x: vec.ox + vec.nx * 8,
           y: vec.oy + vec.ny * 8,
@@ -339,13 +338,13 @@ export class WeaponSystem {
           vx: vec.nx * speed,
           vy: vec.ny * speed,
           vz: 1.2,
-          r: 1.15,
-          energy: 24,
+          r: 1.1,
+          energy: 20,
           age: 0,
           trail: [],
         });
       } else {
-        const speed = clamp(vec.dist * 3.8, 18, 42);
+        const speed = clamp(vec.dist * 3.6, 17, 38);
         this.rams.push({
           x: start.x - vec.nx * 2.2,
           y: start.y - vec.ny * 2.2,
@@ -353,8 +352,8 @@ export class WeaponSystem {
           vx: vec.nx * speed,
           vy: vec.ny * speed,
           vz: 2.0,
-          r: 1.15,
-          energy: 26,
+          r: 1.1,
+          energy: 22,
           age: 0,
           trail: [],
         });
@@ -388,96 +387,116 @@ export class WeaponSystem {
   }
 
   _fireRailgun(vec) {
-    // Hypersonic piercing rail shot traveling 46 units straight through skyscrapers!
-    const beamLen = 48;
+    // Realistic kinetic rail slug: loses penetration energy as it punches through thick concrete & steel!
+    const beamLen = 46;
     const x0 = vec.ox;
     const y0 = vec.oy;
     const z0 = Math.max(0.55, vec.tz);
-    const x1 = x0 + vec.nx * beamLen;
-    const y1 = y0 + vec.ny * beamLen;
-    const z1 = z0;
 
     const affected = new Set();
-    const pierceRadius = 1.65;
+    const pierceRadius = 1.45;
+    const candidates = [];
 
     for (const b of this.world.city.blocks) {
       if (!b.alive) continue;
-      // Closest point on horizontal ray segment
-      const vx = b.x - x0;
-      const vy = b.y - y0;
+      const bx = b.x + (b.sagX || 0);
+      const by = b.y + (b.sagY || 0);
+      const bz = b.z + (b.sagZ || 0) + b.h * 0.5;
+      const vx = bx - x0;
+      const vy = by - y0;
       const proj = vx * vec.nx + vy * vec.ny;
       if (proj < 0 || proj > beamLen) continue;
 
       const cx = x0 + vec.nx * proj;
       const cy = y0 + vec.ny * proj;
-      const distXY = Math.hypot(b.x - cx, b.y - cy);
-      const distZ = Math.abs(b.z + b.h * 0.5 - z0);
-      const dist3D = Math.hypot(distXY, distZ);
+      const dist3D = Math.hypot(bx - cx, by - cy, bz - z0);
+      if (dist3D <= pierceRadius * 1.45) {
+        candidates.push({ b, proj, dist3D, cx, cy });
+      }
+    }
 
-      if (dist3D <= pierceRadius) {
+    // Process blocks strictly in order of penetration along the beam!
+    candidates.sort((a, b) => a.proj - b.proj);
+
+    let kineticEnergy = 700; // Shatters glass & deeply cracks concrete; 2 shots sever reinforced bases
+    let endProj = beamLen;
+
+    for (const c of candidates) {
+      if (kineticEnergy <= 20) break;
+      const b = c.b;
+      const falloff = clamp(1 - c.dist3D / (pierceRadius * 1.5), 0.2, 1);
+      const rawDmg = Math.min(200, kineticEnergy * 0.5) * falloff;
+      const resist = b.material === 'steel' ? 1.45 : b.material === 'glass' ? 0.5 : 1.0;
+
+      b.hp -= rawDmg;
+      b.scorch = clamp(b.scorch + 0.45 * falloff, 0, 1);
+      affected.add(b.buildingId);
+
+      // Slug loses energy proportional to structural resistance encountered
+      kineticEnergy -= Math.min(b.maxHp * 0.45, rawDmg) * resist * 0.52;
+
+      if (b.hp <= 0) {
         this.world.destroyBlock(
           b,
-          vec.nx * 18 + (b.x - cx) * 4,
-          vec.ny * 18 + (b.y - cy) * 4,
-          2.2 + (Math.random() - 0.5) * 3,
+          vec.nx * 14 + (b.x - c.cx) * 3.2,
+          vec.ny * 14 + (b.y - c.cy) * 3.2,
+          1.8 + (Math.random() - 0.5) * 2.2,
           true
         );
-        affected.add(b.buildingId);
-      } else if (dist3D <= pierceRadius * 1.95) {
-        b.hp -= 68 * (1 - dist3D / (pierceRadius * 2.0));
-        b.scorch = clamp(b.scorch + 0.55, 0, 1);
-        affected.add(b.buildingId);
-        if (b.hp <= 0) {
-          this.world.destroyBlock(b, vec.nx * 10, vec.ny * 10, 1.5, false);
-        }
+      }
+
+      if (kineticEnergy <= 20) {
+        endProj = c.proj + 1.2;
       }
     }
 
     for (const bId of affected) {
       const bldg = this.world.city.buildings.get(bId);
       if (bldg) {
-        bldg.swayVelX += vec.nx * 1.6;
-        bldg.swayVelY += vec.ny * 1.6;
+        bldg.swayVelX += vec.nx * 1.15;
+        bldg.swayVelY += vec.ny * 1.15;
         bldg.dirty = true;
       }
     }
 
-    // Shock rings & crisp fading rail beam along path
+    const x1 = x0 + vec.nx * endProj;
+    const y1 = y0 + vec.ny * endProj;
+
     this.railBeams.push({
       x0, y0, z0,
-      x1, y1, z1,
+      x1, y1, z1: z0,
       nx: vec.nx,
       ny: vec.ny,
       age: 0,
-      duration: 0.52,
+      duration: 0.48,
     });
 
-    for (let s = 4; s < beamLen; s += 7) {
+    for (let s = 4; s < endProj; s += 8) {
       this.world.shockwaves.push({
         x: x0 + vec.nx * s,
         y: y0 + vec.ny * s,
         z: z0,
         r: 0.2,
-        maxR: 2.8,
-        speed: 18,
-        alpha: 0.85,
+        maxR: 2.2,
+        speed: 17,
+        alpha: 0.8,
         color: 'vermilion',
-        width: 1.5,
+        width: 1.4,
       });
     }
 
-    this.camera.addShake(9.5);
+    this.camera.addShake(7.5);
     if (this.audio) this.audio.playRailgun();
   }
 
   _fireCannonRound(target) {
     const fwd = this.camera.forwardHorizontal();
     const tz = Math.max(0.45, target.z);
-    const sx = target.x - fwd.x * 26 + (Math.random() - 0.5) * 0.5;
-    const sy = target.y - fwd.y * 26 + (Math.random() - 0.5) * 0.5;
-    const sz = tz + 0.8 + (Math.random() - 0.5) * 0.4;
-    const dx = target.x - sx + (Math.random() - 0.5) * 0.45;
-    const dy = target.y - sy + (Math.random() - 0.5) * 0.45;
+    const sx = target.x - fwd.x * 26 + (Math.random() - 0.5) * 0.4;
+    const sy = target.y - fwd.y * 26 + (Math.random() - 0.5) * 0.4;
+    const sz = tz + 0.8 + (Math.random() - 0.5) * 0.35;
+    const dx = target.x - sx + (Math.random() - 0.5) * 0.38;
+    const dy = target.y - sy + (Math.random() - 0.5) * 0.38;
     const dz = tz - sz;
     const len = Math.max(0.5, Math.hypot(dx, dy, dz));
     const speed = 56;
@@ -493,12 +512,12 @@ export class WeaponSystem {
       delay: 0,
       maxDist: len + 4,
       traveled: 0,
-      radius: 1.65,
-      power: 125,
+      radius: 1.35,
+      power: 68,
       trail: [],
     });
 
-    this.camera.addShake(1.4);
+    this.camera.addShake(1.1);
     if (this.audio) this.audio.playCannon();
   }
 
@@ -520,8 +539,8 @@ export class WeaponSystem {
         sx: hit.x + offsetX,
         sy: hit.y + offsetY,
         sz: startZ,
-        radius: 3.45,
-        power: 210,
+        radius: 2.85,
+        power: 225,
       });
       if (this.audio) this.audio.playBeep(480);
     } else if (id === 'c4') {
@@ -554,7 +573,7 @@ export class WeaponSystem {
         z: Math.max(4.5, hit.z + 3.2),
         age: 0,
         duration: 2.9,
-        radius: 7.6,
+        radius: 7.4,
         spin: 0,
       });
       if (this.audio) this.audio.playVortex();
@@ -572,8 +591,8 @@ export class WeaponSystem {
         sx: hit.x,
         sy: hit.y,
         sz: hit.z + 36,
-        radius: 13.5,
-        power: 560,
+        radius: 12.8,
+        power: 680,
       });
       if (this.audio) this.audio.playBeep(320);
     }
@@ -598,24 +617,24 @@ export class WeaponSystem {
 
   _sliceLaser(lx, ly, lz, dt) {
     const affectedBuildings = new Set();
-    const cutRadius = 1.6;
+    const cutRadius = 1.45;
 
     for (const b of this.world.city.blocks) {
       if (!b.alive) continue;
-      const d2 = Math.hypot(b.x - lx, b.y - ly);
+      const d2 = Math.hypot(b.x + (b.sagX || 0) - lx, b.y + (b.sagY || 0) - ly);
       if (d2 > cutRadius) continue;
 
-      const factor = clamp(1 - d2 / cutRadius, 0.32, 1);
-      b.hp -= 720 * factor * dt;
-      b.scorch = clamp(b.scorch + dt * 4.8, 0, 1);
+      const factor = clamp(1 - d2 / cutRadius, 0.28, 1);
+      b.hp -= 440 * factor * dt;
+      b.scorch = clamp(b.scorch + dt * 3.8, 0, 1);
       b.burn = Math.max(b.burn, 2.5);
 
       if (b.hp <= 0) {
         this.world.destroyBlock(
           b,
-          (b.x - lx) * 3.8 + (Math.random() - 0.5) * 1.8,
-          (b.y - ly) * 3.8 + (Math.random() - 0.5) * 1.8,
-          1.9,
+          (b.x - lx) * 3.5 + (Math.random() - 0.5) * 1.6,
+          (b.y - ly) * 3.5 + (Math.random() - 0.5) * 1.6,
+          1.6,
           true
         );
         affectedBuildings.add(b.buildingId);
@@ -673,10 +692,10 @@ export class WeaponSystem {
       const q = this.c4DetonateQueue[i];
       q.delay -= dt;
       if (q.delay <= 0) {
-        this.world.explode(q.x, q.y, q.z, 2.7, 235, {
+        this.world.explode(q.x, q.y, q.z, 2.35, 390, {
           ignite: true,
-          ejectSpeed: 10.5,
-          craterScale: 0.48,
+          ejectSpeed: 10.0,
+          craterScale: 0.45,
         });
         this.camera.addShake(5.5);
         this.c4DetonateQueue.splice(i, 1);
@@ -820,23 +839,37 @@ export class WeaponSystem {
       }
 
       const speed = Math.hypot(r.vx, r.vy, r.vz);
-      if (speed > 2.8) {
+      if (speed > 3.2) {
         const affected = new Set();
         for (const b of this.world.city.blocks) {
           if (!b.alive) continue;
-          const dist = Math.hypot(b.x - r.x, b.y - r.y, b.z + b.h * 0.5 - r.z);
-          if (dist < r.r + 0.85) {
-            this.world.destroyBlock(
-              b,
-              r.vx * 0.65 + (Math.random() - 0.5) * 3,
-              r.vy * 0.65 + (Math.random() - 0.5) * 3,
-              Math.max(1.5, r.vz * 0.3 + 2.6),
-              false
-            );
+          const bx = b.x + (b.sagX || 0);
+          const by = b.y + (b.sagY || 0);
+          const bz = b.z + (b.sagZ || 0) + b.h * 0.5;
+          const dist = Math.hypot(bx - r.x, by - r.y, bz - r.z);
+          if (dist < r.r + 0.8) {
+            const impactDmg = speed * 9.5;
+            b.hp -= impactDmg;
+            b.scorch = clamp(b.scorch + 0.2, 0, 1);
             affected.add(b.buildingId);
-            r.vx *= 0.96;
-            r.vy *= 0.96;
-            r.energy -= 0.35;
+            if (b.hp <= 0) {
+              this.world.destroyBlock(
+                b,
+                r.vx * 0.62 + (Math.random() - 0.5) * 2.5,
+                r.vy * 0.62 + (Math.random() - 0.5) * 2.5,
+                Math.max(1.2, r.vz * 0.3 + 2.2),
+                false
+              );
+              const drag = b.material === 'steel' ? 0.86 : b.material === 'glass' ? 0.97 : 0.91;
+              r.vx *= drag;
+              r.vy *= drag;
+              r.energy -= b.material === 'steel' ? 1.8 : 0.7;
+            } else {
+              // Bounced/deflected off heavy steel/concrete block!
+              r.vx *= -0.35;
+              r.vy *= -0.35;
+              r.energy -= 3.5;
+            }
           }
         }
         if (affected.size > 0) {
@@ -844,7 +877,7 @@ export class WeaponSystem {
             const bldg = this.world.city.buildings.get(bId);
             if (bldg) bldg.dirty = true;
           }
-          this.camera.addShake(3.2);
+          this.camera.addShake(3.0);
           if (this.audio) this.audio.playImpact(0.95);
         }
       }
@@ -878,8 +911,8 @@ export class WeaponSystem {
           sx: j.x + spreadX,
           sy: j.y + spreadY,
           sz: 20,
-          radius: 2.85,
-          power: 175,
+          radius: 2.75,
+          power: 195,
         });
       }
       if (j.age >= j.duration) this.jets.splice(i, 1);
@@ -894,7 +927,7 @@ export class WeaponSystem {
 
       for (const bldg of this.world.city.buildings.values()) {
         if (q.hitBuildings.has(bldg.id)) continue;
-        const alive = bldg.blocks.filter((b) => b.alive);
+        const alive = bldg.blocks.filter((b) => b.alive && !b.collapsing);
         if (alive.length === 0) continue;
 
         const sample = alive[0];
@@ -903,22 +936,22 @@ export class WeaponSystem {
           q.hitBuildings.add(bldg.id);
           const falloff = clamp(1 - dist / q.maxR, 0.2, 1);
           const invD = dist > 0.1 ? 1 / dist : 1;
-          bldg.swayVelX += ((sample.x - q.x) * invD) * falloff * 2.4;
-          bldg.swayVelY += ((sample.y - q.y) * invD) * falloff * 2.4;
+          bldg.swayVelX += ((sample.x - q.x) * invD) * falloff * 2.2;
+          bldg.swayVelY += ((sample.y - q.y) * invD) * falloff * 2.2;
 
           let maxGz = 0;
           for (const b of alive) if (b.gz > maxGz) maxGz = b.gz;
-          const heightFactor = clamp(maxGz / 7.0, 0.35, 1.9);
-          const shearPower = 115 * falloff * heightFactor;
+          const heightFactor = clamp(maxGz / 8.5, 0.35, 1.75);
+          const shearPower = 155 * falloff * heightFactor;
 
           for (const b of alive) {
             if (b.gz <= 2) {
-              b.hp -= shearPower * (0.55 + Math.random() * 0.75);
+              b.hp -= shearPower * (0.5 + Math.random() * 0.7);
               if (b.hp <= 0) {
                 this.world.destroyBlock(
                   b,
-                  (b.x - q.x) * invD * 2.4,
-                  (b.y - q.y) * invD * 2.4,
+                  (b.x - q.x) * invD * 2.2,
+                  (b.y - q.y) * invD * 2.2,
                   0.4,
                   true
                 );
@@ -934,41 +967,34 @@ export class WeaponSystem {
       if (q.r >= q.maxR) this.quakes.splice(i, 1);
     }
 
-    // 10. Gravity Singularities
+    // 10. Gravity Singularities (tears glass & weakened blocks progressively before heavy steel cores)
     for (let i = this.vortices.length - 1; i >= 0; i--) {
       const v = this.vortices[i];
       v.age += dt;
       v.spin += dt * 7.5;
       const pullR = v.radius * clamp(v.age * 1.4, 0.3, 1.05);
 
-      if (Math.random() < dt * 32) {
-        let best = null;
-        let bestScore = Infinity;
-        for (const b of this.world.city.blocks) {
-          if (!b.alive) continue;
-          const dist = Math.hypot(b.x - v.x, b.y - v.y, b.z - v.z);
-          if (dist < pullR) {
-            const score = dist + Math.random() * 1.8;
-            if (score < bestScore) {
-              bestScore = score;
-              best = b;
-            }
+      for (const b of this.world.city.blocks) {
+        if (!b.alive || b.collapsing) continue;
+        const dist = Math.hypot(b.x - v.x, b.y - v.y, b.z - v.z);
+        if (dist < pullR) {
+          const pullStrength = (1 - dist / pullR) * 165 * dt;
+          b.hp -= pullStrength;
+          if (b.hp <= 0) {
+            const dx = v.x - b.x;
+            const dy = v.y - b.y;
+            const dz = v.z - b.z;
+            const d = Math.max(0.5, Math.hypot(dx, dy, dz));
+            this.world.destroyBlock(
+              b,
+              (dx / d) * 8 - (dy / d) * 6,
+              (dy / d) * 8 + (dx / d) * 6,
+              (dz / d) * 8 + 2,
+              false
+            );
+            const bldg = this.world.city.buildings.get(b.buildingId);
+            if (bldg) bldg.dirty = true;
           }
-        }
-        if (best) {
-          const dx = v.x - best.x;
-          const dy = v.y - best.y;
-          const dz = v.z - best.z;
-          const d = Math.max(0.5, Math.hypot(dx, dy, dz));
-          this.world.destroyBlock(
-            best,
-            (dx / d) * 8 - (dy / d) * 6,
-            (dy / d) * 8 + (dx / d) * 6,
-            (dz / d) * 8 + 2,
-            false
-          );
-          const bldg = this.world.city.buildings.get(best.buildingId);
-          if (bldg) bldg.dirty = true;
         }
       }
 
@@ -1006,8 +1032,8 @@ export class WeaponSystem {
       this.camera.addShake(1.4);
 
       if (v.age >= v.duration) {
-        this.world.explode(v.x, v.y, v.z, 7.0, 260, {
-          ejectSpeed: 22,
+        this.world.explode(v.x, v.y, v.z, 6.8, 290, {
+          ejectSpeed: 20,
           color: 'ink',
           fireball: false,
           noCrater: true,
@@ -1030,9 +1056,9 @@ export class WeaponSystem {
     this.world.flashInvert = 1.0;
     this.camera.addShake(22);
 
-    this.world.explode(x, y, z, 13.5, 580, {
+    this.world.explode(x, y, z, 12.8, 690, {
       ignite: true,
-      ejectSpeed: 22,
+      ejectSpeed: 20,
       shockScale: 1.9,
       shockSpeed: 24,
       shockWidth: 3.4,
