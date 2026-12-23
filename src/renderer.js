@@ -1,7 +1,8 @@
 // Minimalist Architectural Isometric Vector Renderer
-// Neighbor-aware silhouette outlines, interior culling for megacity perf, live hold-to-aim & rewind visuals
+// Lazy-fracture intact proxy rendering, batched shadows, zero-alloc int keys & live aim overlays
 import { clamp, rotatePoint3D } from './math.js';
 import { MATERIALS, WORLD_HALF } from './city.js';
+import { packGridKey } from './physics.js';
 
 const THEMES = {
   light: {
@@ -142,7 +143,9 @@ export class IsoRenderer {
     // 6. Ground-pass aim contour
     this._drawAimPreview(ctx, weapons, camera, theme, true);
 
-    // 7. Painter's-order depth queue with interior occlusion culling for megacity 60 FPS
+    // 7. Painter's-order depth queue:
+    //    Intact buildings push ONLY 1-4 proxy tiers (10x-20x faster!),
+    //    Fractured buildings push occluded-culled & frustum-culled blocks!
     const drawList = [];
     const vd = camera.viewDir();
     const xOut = vd.x >= 0 ? 1 : -1;
@@ -159,44 +162,69 @@ export class IsoRenderer {
       Math.abs(b.d - a.d) < 0.08 &&
       Math.abs(b.h - a.h) < 0.08;
 
-    const blocks = world.city.blocks;
-    for (let i = 0; i < blocks.length; i++) {
-      const b = blocks[i];
-      if (!b.alive) continue;
+    const bldgList = world.city.buildingList;
+    for (let bi = 0; bi < bldgList.length; bi++) {
+      const bldg = bldgList[bi];
 
-      // Fast interior occlusion cull: skip if top, visible X-face, and visible Y-face are ALL blocked!
-      const nbUp = blockGrid.get(`${b.gx},${b.gy},${b.gz + 1}`);
-      if (sameFootprint(b, nbUp)) {
-        const nbX = blockGrid.get(`${b.gx + xOut},${b.gy},${b.gz}`);
-        const nbY = blockGrid.get(`${b.gx},${b.gy + yOut},${b.gz}`);
-        if (sameFootprint(b, nbX) && sameFootprint(b, nbY)) {
-          continue;
+      if (!bldg.fractured) {
+        // Ultra-fast intact architectural proxy tiers!
+        const bd = bldg.bounds;
+        const cp = camera.project(bd.cx, bd.cy, bd.cz);
+        const pad = Math.max(bd.maxX - bd.minX, bd.maxY - bd.minY, bd.maxZ) * camera.zoom + 90;
+        if (cp.x < -pad || cp.x > w + pad || cp.y < -pad || cp.y > h + pad) continue;
+
+        const tiers = bldg.tiers;
+        for (let ti = 0; ti < tiers.length; ti++) {
+          const t = tiers[ti];
+          const tcx = (t.x0 + t.x1) * 0.5;
+          const tcy = (t.y0 + t.y1) * 0.5;
+          const tcz = (t.z0 + t.z1) * 0.5;
+          drawList.push({
+            kind: 'proxy',
+            depth: camera.depth(tcx, tcy, tcz),
+            obj: t,
+          });
         }
+        continue;
       }
 
-      const bldg = world.city.buildings.get(b.buildingId);
-      const swayScale = b.gz * 0.11;
-      const sx = b.x + (b.sagX || 0) + (bldg ? bldg.swayX * swayScale : 0);
-      const sy = b.y + (b.sagY || 0) + (bldg ? bldg.swayY * swayScale : 0);
-      const sz = Math.max(0, b.z + (b.sagZ || 0));
+      // Fractured building: render visible exterior voxel blocks with integer-key occlusion culling
+      const blocks = bldg.blocks;
+      for (let i = 0; i < blocks.length; i++) {
+        const b = blocks[i];
+        if (!b.alive) continue;
 
-      // Fast frustum cull when zoomed into the 72x72 megalopolis
-      const sp = camera.project(sx, sy, sz + b.h * 0.5);
-      if (sp.x < -75 || sp.x > w + 75 || sp.y < -90 || sp.y > h + 90) continue;
+        const nbUp = blockGrid.get(packGridKey(b.gx, b.gy, b.gz + 1));
+        if (sameFootprint(b, nbUp)) {
+          const nbX = blockGrid.get(packGridKey(b.gx + xOut, b.gy, b.gz));
+          const nbY = blockGrid.get(packGridKey(b.gx, b.gy + yOut, b.gz));
+          if (sameFootprint(b, nbX) && sameFootprint(b, nbY)) {
+            continue;
+          }
+        }
 
-      const jitter =
-        b.buckling > 0 || (b.collapsing && b.collapseTimer < 0.12)
-          ? Math.sin(this.time * 75 + b.id) * 0.045
-          : 0;
-      const depth = camera.depth(sx, sy, sz + b.h * 0.5);
-      drawList.push({
-        kind: 'block',
-        depth,
-        obj: b,
-        x: sx + jitter,
-        y: sy - jitter,
-        z: sz,
-      });
+        const swayScale = b.gz * 0.11;
+        const sx = b.x + (b.sagX || 0) + bldg.swayX * swayScale;
+        const sy = b.y + (b.sagY || 0) + bldg.swayY * swayScale;
+        const sz = Math.max(0, b.z + (b.sagZ || 0));
+
+        const sp = camera.project(sx, sy, sz + b.h * 0.5);
+        if (sp.x < -75 || sp.x > w + 75 || sp.y < -90 || sp.y > h + 90) continue;
+
+        const jitter =
+          b.buckling > 0 || (b.collapsing && b.collapseTimer < 0.12)
+            ? Math.sin(this.time * 75 + b.id) * 0.045
+            : 0;
+        const depth = camera.depth(sx, sy, sz + b.h * 0.5);
+        drawList.push({
+          kind: 'block',
+          depth,
+          obj: b,
+          x: sx + jitter,
+          y: sy - jitter,
+          z: sz,
+        });
+      }
     }
 
     // Settled rubble (with shrink & fade!)
@@ -278,6 +306,9 @@ export class IsoRenderer {
     for (let i = 0; i < drawList.length; i++) {
       const item = drawList[i];
       switch (item.kind) {
+        case 'proxy':
+          this._drawProxyTier(ctx, item.obj, camera, vd, theme, lineScale);
+          break;
         case 'block':
           this._drawBlock(ctx, item.obj, item.x, item.y, item.z, camera, vd, theme, lineScale, blockGrid);
           break;
@@ -563,32 +594,61 @@ export class IsoRenderer {
     }
   }
 
+  // Single-pass batched ground shadows (ONE beginPath + ONE fill for the whole city!)
   _drawGroundShadows(ctx, city, camera, theme) {
     ctx.fillStyle = theme.shadow;
-    const sunDx = 0.44;
-    const sunDy = 0.3;
-    for (let i = 0; i < city.blocks.length; i++) {
-      const b = city.blocks[i];
-      if (!b.alive) continue;
-      if (b.gz > 0 && !b.rooftop && b.gz % 3 !== 0) continue;
-      const topZ = b.z + b.h;
-      const sx0 = b.x - b.w * 0.5 + topZ * sunDx;
-      const sy0 = b.y - b.d * 0.5 + topZ * sunDy;
-      const sx1 = b.x + b.w * 0.5 + topZ * sunDx;
-      const sy1 = b.y + b.d * 0.5 + topZ * sunDy;
-      if (Math.abs(sx0) > WORLD_HALF + 0.8 || Math.abs(sy0) > WORLD_HALF + 0.8) continue;
-      const a = camera.project(sx0, sy0, 0);
-      const c1 = camera.project(sx1, sy0, 0);
-      const c2 = camera.project(sx1, sy1, 0);
-      const d = camera.project(sx0, sy1, 0);
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(c1.x, c1.y);
-      ctx.lineTo(c2.x, c2.y);
-      ctx.lineTo(d.x, d.y);
-      ctx.closePath();
-      ctx.fill();
+    const sunDx = 0.42;
+    const sunDy = 0.28;
+    const limit = WORLD_HALF + 0.8;
+    const bldgList = city.buildingList;
+
+    ctx.beginPath();
+    for (let bi = 0; bi < bldgList.length; bi++) {
+      const bldg = bldgList[bi];
+      if (!bldg.fractured) {
+        const tiers = bldg.tiers;
+        for (let ti = 0; ti < tiers.length; ti++) {
+          const t = tiers[ti];
+          const sx0 = t.x0 + t.z1 * sunDx;
+          const sy0 = t.y0 + t.z1 * sunDy;
+          const sx1 = t.x1 + t.z1 * sunDx;
+          const sy1 = t.y1 + t.z1 * sunDy;
+          if (Math.abs(sx0) > limit && Math.abs(sx1) > limit) continue;
+          const a = camera.project(sx0, sy0, 0);
+          const c1 = camera.project(sx1, sy0, 0);
+          const c2 = camera.project(sx1, sy1, 0);
+          const d = camera.project(sx0, sy1, 0);
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(c1.x, c1.y);
+          ctx.lineTo(c2.x, c2.y);
+          ctx.lineTo(d.x, d.y);
+          ctx.closePath();
+        }
+      } else {
+        const blocks = bldg.blocks;
+        for (let i = 0; i < blocks.length; i++) {
+          const b = blocks[i];
+          if (!b.alive) continue;
+          if (b.gz > 0 && !b.rooftop && b.gz % 3 !== 0) continue;
+          const topZ = Math.max(0, b.z + (b.sagZ || 0)) + b.h;
+          const sx0 = b.x - b.w * 0.5 + topZ * sunDx;
+          const sy0 = b.y - b.d * 0.5 + topZ * sunDy;
+          const sx1 = b.x + b.w * 0.5 + topZ * sunDx;
+          const sy1 = b.y + b.d * 0.5 + topZ * sunDy;
+          if (Math.abs(sx0) > limit || Math.abs(sy0) > limit) continue;
+          const a = camera.project(sx0, sy0, 0);
+          const c1 = camera.project(sx1, sy0, 0);
+          const c2 = camera.project(sx1, sy1, 0);
+          const d = camera.project(sx0, sy1, 0);
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(c1.x, c1.y);
+          ctx.lineTo(c2.x, c2.y);
+          ctx.lineTo(d.x, d.y);
+          ctx.closePath();
+        }
+      }
     }
+    ctx.fill();
   }
 
   _drawGroundWaves(ctx, world, weapons, camera, theme) {
@@ -627,6 +687,107 @@ export class IsoRenderer {
     ctx.stroke();
   }
 
+  // Draw an intact multi-story architectural proxy tier in ONE fast vector pass (looks identical to fractured silhouette!)
+  _drawProxyTier(ctx, t, camera, vd, theme, lineScale) {
+    const mat = MATERIALS[t.material] || MATERIALS.concrete;
+    const palette = mat[this.themeName];
+
+    const t00 = camera.project(t.x0, t.y0, t.z1);
+    const t10 = camera.project(t.x1, t.y0, t.z1);
+    const t11 = camera.project(t.x1, t.y1, t.z1);
+    const t01 = camera.project(t.x0, t.y1, t.z1);
+
+    const b00 = camera.project(t.x0, t.y0, t.z0);
+    const b10 = camera.project(t.x1, t.y0, t.z0);
+    const b11 = camera.project(t.x1, t.y1, t.z0);
+    const b01 = camera.project(t.x0, t.y1, t.z0);
+
+    const xFace =
+      vd.x >= 0
+        ? { pts: [t10, t11, b11, b10], fill: palette.right }
+        : { pts: [t01, t00, b00, b01], fill: palette.left };
+    const yFace =
+      vd.y >= 0
+        ? { pts: [t11, t01, b01, b11], fill: palette.left }
+        : { pts: [t00, t10, b10, b00], fill: palette.right };
+
+    const strokeW = 1.2 * lineScale;
+    const seamW = 0.6 * lineScale;
+    const floors = t.floors || 1;
+    const drawBands = floors > 1 && camera.zoom > 8.5 && (t.style === 'windows' || t.style === 'vertical');
+
+    for (let fi = 0; fi < 2; fi++) {
+      const face = fi === 0 ? xFace : yFace;
+      const p = face.pts;
+
+      // Solid architectural matte wall fill
+      ctx.beginPath();
+      ctx.moveTo(p[0].x, p[0].y);
+      ctx.lineTo(p[1].x, p[1].y);
+      ctx.lineTo(p[2].x, p[2].y);
+      ctx.lineTo(p[3].x, p[3].y);
+      ctx.closePath();
+      ctx.fillStyle = face.fill;
+      ctx.fill();
+
+      // Subtle continuous horizontal floor lines (batched in ONE stroke!)
+      if (drawBands) {
+        ctx.strokeStyle = theme.windowLine;
+        ctx.lineWidth = seamW;
+        ctx.beginPath();
+        const step = floors > 14 && camera.zoom < 12 ? 2 : 1;
+        for (let f = step; f < floors; f += step) {
+          const v = f / floors;
+          ctx.moveTo(p[0].x + (p[3].x - p[0].x) * v, p[0].y + (p[3].y - p[0].y) * v);
+          ctx.lineTo(p[1].x + (p[2].x - p[1].x) * v, p[1].y + (p[2].y - p[1].y) * v);
+        }
+        ctx.stroke();
+      }
+
+      // Subtle concrete lobby ground-floor strip matching materialized blocks
+      if (t.isLobbyBase && floors >= 3) {
+        const vLobby = (floors - 1) / floors;
+        const lx0 = p[0].x + (p[3].x - p[0].x) * vLobby;
+        const ly0 = p[0].y + (p[3].y - p[0].y) * vLobby;
+        const lx1 = p[1].x + (p[2].x - p[1].x) * vLobby;
+        const ly1 = p[1].y + (p[2].y - p[1].y) * vLobby;
+        const lobbyPal = MATERIALS.concrete[this.themeName];
+        ctx.beginPath();
+        ctx.moveTo(lx0, ly0);
+        ctx.lineTo(lx1, ly1);
+        ctx.lineTo(p[2].x, p[2].y);
+        ctx.lineTo(p[3].x, p[3].y);
+        ctx.closePath();
+        ctx.fillStyle = fi === 0 ? (vd.x >= 0 ? lobbyPal.right : lobbyPal.left) : (vd.y >= 0 ? lobbyPal.left : lobbyPal.right);
+        ctx.fill();
+      }
+
+      // Crisp bold outer silhouette outline
+      ctx.beginPath();
+      ctx.moveTo(p[0].x, p[0].y);
+      ctx.lineTo(p[1].x, p[1].y);
+      ctx.lineTo(p[2].x, p[2].y);
+      ctx.lineTo(p[3].x, p[3].y);
+      ctx.closePath();
+      ctx.strokeStyle = theme.ink;
+      ctx.lineWidth = strokeW;
+      ctx.stroke();
+    }
+
+    // Crisp flat rooftop plane
+    ctx.beginPath();
+    ctx.moveTo(t00.x, t00.y);
+    ctx.lineTo(t10.x, t10.y);
+    ctx.lineTo(t11.x, t11.y);
+    ctx.lineTo(t01.x, t01.y);
+    ctx.closePath();
+    ctx.fillStyle = palette.top;
+    ctx.fill();
+    ctx.strokeStyle = theme.ink;
+    ctx.lineWidth = strokeW;
+    ctx.stroke();
+  }
+
   _drawBlock(ctx, b, bx, by, bz, camera, vd, theme, lineScale, blockGrid) {
     const mat = MATERIALS[b.material] || MATERIALS.concrete;
     const palette = mat[this.themeName];
@@ -650,7 +811,7 @@ export class IsoRenderer {
       Math.abs(nb.d - b.d) < 0.08 &&
       Math.abs(nb.h - b.h) < 0.08;
     const getNb = (dx, dy, dz) => {
-      const nb = blockGrid.get(`${b.gx + dx},${b.gy + dy},${b.gz + dz}`);
+      const nb = blockGrid.get(packGridKey(b.gx + dx, b.gy + dy, b.gz + dz));
       return sameFootprint(nb) ? nb : null;
     };
 

@@ -167,13 +167,13 @@ export class IsoCamera {
     return { x: wx, y: wy, z: planeZ };
   }
 
-  // Exact orthographic 3D raycast against all intact blocks; returns closest block hit or ground hit
-  raycast(sx, sy, blocks) {
+  // Exact orthographic 3D raycast against intact proxy tiers AND materialized blocks of fractured buildings!
+  raycast(sx, sy, buildingList) {
     const ground = this.screenToPlane(sx, sy, 0);
     const vd = this.viewDir();
-    const ox = ground.x + vd.x * 110;
-    const oy = ground.y + vd.y * 110;
-    const oz = ground.z + vd.z * 110;
+    const ox = ground.x + vd.x * 130;
+    const oy = ground.y + vd.y * 130;
+    const oz = ground.z + vd.z * 130;
     const dx = -vd.x;
     const dy = -vd.y;
     const dz = -vd.z;
@@ -184,22 +184,10 @@ export class IsoCamera {
 
     let bestT = Infinity;
     let hitBlock = null;
+    let hitBuilding = null;
     let hitNormal = { x: 0, y: 0, z: 1 };
 
-    for (let i = 0; i < blocks.length; i++) {
-      const b = blocks[i];
-      if (!b.alive) continue;
-
-      const bx = b.x + (b.sagX || 0);
-      const by = b.y + (b.sagY || 0);
-      const bz = b.z + (b.sagZ || 0);
-      const minX = bx - b.w * 0.5;
-      const maxX = bx + b.w * 0.5;
-      const minY = by - b.d * 0.5;
-      const maxY = by + b.d * 0.5;
-      const minZ = bz;
-      const maxZ = bz + b.h;
-
+    const testBox = (minX, maxX, minY, maxY, minZ, maxZ) => {
       const tx1 = (minX - ox) * invX;
       const tx2 = (maxX - ox) * invX;
       const tminX = Math.min(tx1, tx2);
@@ -217,24 +205,66 @@ export class IsoCamera {
 
       const tEnter = Math.max(tminX, tminY, tminZ);
       const tExit = Math.min(tmaxX, tmaxY, tmaxZ);
-
       if (tExit >= tEnter && tExit >= 0 && tEnter < bestT) {
-        bestT = tEnter;
-        hitBlock = b;
-        if (tEnter === tminZ) {
-          hitNormal = { x: 0, y: 0, z: dz < 0 ? 1 : -1 };
-        } else if (tEnter === tminX) {
-          hitNormal = { x: dx < 0 ? 1 : -1, y: 0, z: 0 };
-        } else {
-          hitNormal = { x: 0, y: dy < 0 ? 1 : -1, z: 0 };
+        return { tEnter, tminX, tminY, tminZ };
+      }
+      return null;
+    };
+
+    for (let bi = 0; bi < buildingList.length; bi++) {
+      const bldg = buildingList[bi];
+      const bd = bldg.bounds;
+      // Fast building-level AABB reject!
+      if (!testBox(bd.minX - 1, bd.maxX + 1, bd.minY - 1, bd.maxY + 1, bd.minZ - 1, bd.maxZ + 1)) {
+        continue;
+      }
+
+      if (!bldg.fractured) {
+        // Ultra-fast intact proxy tier raycast!
+        const tiers = bldg.tiers;
+        for (let ti = 0; ti < tiers.length; ti++) {
+          const t = tiers[ti];
+          const res = testBox(t.x0, t.x1, t.y0, t.y1, t.z0, t.z1);
+          if (res) {
+            bestT = res.tEnter;
+            hitBlock = null;
+            hitBuilding = bldg;
+            if (res.tEnter === res.tminZ) hitNormal = { x: 0, y: 0, z: dz < 0 ? 1 : -1 };
+            else if (res.tEnter === res.tminX) hitNormal = { x: dx < 0 ? 1 : -1, y: 0, z: 0 };
+            else hitNormal = { x: 0, y: dy < 0 ? 1 : -1, z: 0 };
+          }
+        }
+      } else {
+        // Precise voxel raycast on fractured buildings
+        const blocks = bldg.blocks;
+        for (let i = 0; i < blocks.length; i++) {
+          const b = blocks[i];
+          if (!b.alive) continue;
+          const bx = b.x + (b.sagX || 0);
+          const by = b.y + (b.sagY || 0);
+          const bz = b.z + (b.sagZ || 0);
+          const res = testBox(
+            bx - b.w * 0.5, bx + b.w * 0.5,
+            by - b.d * 0.5, by + b.d * 0.5,
+            bz, bz + b.h
+          );
+          if (res) {
+            bestT = res.tEnter;
+            hitBlock = b;
+            hitBuilding = bldg;
+            if (res.tEnter === res.tminZ) hitNormal = { x: 0, y: 0, z: dz < 0 ? 1 : -1 };
+            else if (res.tEnter === res.tminX) hitNormal = { x: dx < 0 ? 1 : -1, y: 0, z: 0 };
+            else hitNormal = { x: 0, y: dy < 0 ? 1 : -1, z: 0 };
+          }
         }
       }
     }
 
-    if (hitBlock) {
+    if (hitBuilding) {
       return {
         hit: true,
         block: hitBlock,
+        building: hitBuilding,
         x: ox + dx * bestT,
         y: oy + dy * bestT,
         z: oz + dz * bestT,
@@ -245,6 +275,7 @@ export class IsoCamera {
     return {
       hit: false,
       block: null,
+      building: null,
       x: ground.x,
       y: ground.y,
       z: 0,

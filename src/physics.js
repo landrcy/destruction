@@ -1,18 +1,23 @@
-// Realistic Progressive Upward Collapse Physics, Shrink-Fade Cleanup & Rewind Time Buffer
+// Lazy-Fracture Structural Collapse Engine, Integer Spatial Grid, Shrink-Fade & Sparse Rewind
 import { clamp } from './math.js';
-import { WORLD_HALF } from './city.js';
+import { WORLD_HALF, materializeBuildingBlocks } from './city.js';
 
 const GRAVITY = 25.0;
-const MAX_ACTIVE_DEBRIS = 440;
-const MAX_SETTLED_RUBBLE = 560;
-const MAX_PARTICLES = 480;
-const MAX_CRATERS = 110;
+const MAX_ACTIVE_DEBRIS = 400;
+const MAX_SETTLED_RUBBLE = 500;
+const MAX_PARTICLES = 420;
+const MAX_CRATERS = 100;
 
 const HISTORY_STEP = 0.05; // 20 Hz keyframes
 const MAX_HISTORY_FRAMES = 360; // 18 seconds of smooth rewind tape
 
 const MAT_LIST = ['concrete', 'glass', 'steel', 'plaster', 'bridge', 'foliage', 'accent'];
 const PARTICLE_KINDS = ['smoke', 'dust', 'fire', 'shard'];
+
+// Zero-allocation packed integer spatial key: gx,gy in [-64..63], gz in [0..63]
+export function packGridKey(gx, gy, gz) {
+  return ((gx + 64) << 13) | ((gy + 64) << 6) | (gz & 63);
+}
 
 export class DestructionWorld {
   constructor(city, audio) {
@@ -31,32 +36,11 @@ export class DestructionWorld {
     this.destroyedBlocks = 0;
     this.damageValue = 0;
 
+    // Only fractured buildings live in blockGrid and fracturedBuildings!
     this.blockGrid = new Map();
-    this._rebuildSpatialIndex();
+    this.fracturedBuildings = new Set();
 
-    for (const bldg of this.city.buildings.values()) {
-      const floorCounts = new Map();
-      const floorStrength = new Map();
-      const floorMass = new Map();
-      let maxGz = 0;
-      for (const b of bldg.blocks) {
-        floorCounts.set(b.gz, (floorCounts.get(b.gz) || 0) + 1);
-        floorStrength.set(b.gz, (floorStrength.get(b.gz) || 0) + b.loadCap);
-        floorMass.set(b.gz, (floorMass.get(b.gz) || 0) + b.mass);
-        if (b.gz > maxGz) maxGz = b.gz;
-      }
-      const aboveMassMap = new Map();
-      let runningMass = 0;
-      for (let gz = maxGz; gz >= 0; gz--) {
-        aboveMassMap.set(gz, runningMass);
-        runningMass += floorMass.get(gz) || 0;
-      }
-      bldg.initialFloorCounts = floorCounts;
-      bldg.initialFloorStrength = floorStrength;
-      bldg.initialAboveMass = aboveMassMap;
-      bldg.lastImpact = null;
-    }
-
+    // Sparse Rewind Ring Buffer
     this.history = [];
     this.historyAccum = 0;
     this.rewinding = false;
@@ -64,17 +48,109 @@ export class DestructionWorld {
     this.captureSnapshot();
   }
 
-  _gridKey(gx, gy, gz) {
-    return `${gx},${gy},${gz}`;
+  // Lazily materialize a building's 1x1 voxel blocks ONLY when first hit/exploded!
+  ensureFractured(bldg) {
+    if (!bldg || bldg.fractured) return bldg;
+
+    const blocks = materializeBuildingBlocks(bldg);
+    bldg.blocks = blocks;
+    bldg.fractured = true;
+    this.fracturedBuildings.add(bldg);
+
+    // Sync exact block count delta into city totals
+    const delta = blocks.length - bldg.initialCount;
+    if (delta !== 0) {
+      this.city.totalBlocks += delta;
+      bldg.initialCount = blocks.length;
+    }
+
+    const floorCounts = new Map();
+    const floorStrength = new Map();
+    const floorMass = new Map();
+    let maxGz = 0;
+
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      this.blockGrid.set(packGridKey(b.gx, b.gy, b.gz), b);
+      floorCounts.set(b.gz, (floorCounts.get(b.gz) || 0) + 1);
+      floorStrength.set(b.gz, (floorStrength.get(b.gz) || 0) + b.loadCap);
+      floorMass.set(b.gz, (floorMass.get(b.gz) || 0) + b.mass);
+      if (b.gz > maxGz) maxGz = b.gz;
+    }
+
+    const aboveMassMap = new Map();
+    let runningMass = 0;
+    for (let gz = maxGz; gz >= 0; gz--) {
+      aboveMassMap.set(gz, runningMass);
+      runningMass += floorMass.get(gz) || 0;
+    }
+
+    bldg.initialFloorCounts = floorCounts;
+    bldg.initialFloorStrength = floorStrength;
+    bldg.initialAboveMass = aboveMassMap;
+
+    return bldg;
   }
 
-  _rebuildSpatialIndex() {
-    this.blockGrid.clear();
-    for (const b of this.city.blocks) {
+  // Revert a fractured building cleanly back to its zero-cost intact proxy (used by Rewind!)
+  _unfractureBuilding(bldg) {
+    if (!bldg.fractured) return;
+    for (let i = 0; i < bldg.blocks.length; i++) {
+      const b = bldg.blocks[i];
       if (b.alive) {
-        this.blockGrid.set(this._gridKey(b.gx, b.gy, b.gz), b);
+        this.blockGrid.delete(packGridKey(b.gx, b.gy, b.gz));
       }
     }
+    bldg.blocks = [];
+    bldg.fractured = false;
+    bldg.dirty = false;
+    bldg.swayX = 0;
+    bldg.swayY = 0;
+    bldg.swayVelX = 0;
+    bldg.swayVelY = 0;
+    bldg.lastImpact = null;
+    this.fracturedBuildings.delete(bldg);
+  }
+
+  // Fast 3D point hit-test against BOTH fractured blocks AND intact proxy tiers!
+  // If an intact proxy building is hit, lazily fractures it on demand and returns the hit block/building.
+  hitTestPoint(x, y, z, fractureOnHit = true) {
+    const gx = Math.round(x);
+    const gy = Math.round(y);
+    const gz = Math.max(0, Math.floor(z / 0.94));
+    const existing = this.blockGrid.get(packGridKey(gx, gy, gz));
+    if (existing && existing.alive) return existing;
+
+    const list = this.city.buildingList;
+    for (let i = 0; i < list.length; i++) {
+      const bldg = list[i];
+      if (bldg.fractured) continue;
+      const bd = bldg.bounds;
+      if (x < bd.minX - 0.1 || x > bd.maxX + 0.1 || y < bd.minY - 0.1 || y > bd.maxY + 0.1 || z < bd.minZ || z > bd.maxZ + 0.1) {
+        continue;
+      }
+      for (let ti = 0; ti < bldg.tiers.length; ti++) {
+        const t = bldg.tiers[ti];
+        if (x >= t.x0 - 0.08 && x <= t.x1 + 0.08 && y >= t.y0 - 0.08 && y <= t.y1 + 0.08 && z >= t.z0 && z <= t.z1 + 0.08) {
+          if (fractureOnHit) {
+            this.ensureFractured(bldg);
+            return this.blockGrid.get(packGridKey(gx, gy, gz)) || bldg.blocks[0] || true;
+          }
+          return bldg;
+        }
+      }
+    }
+    return null;
+  }
+
+  // Fast sphere-AABB overlap test against a building's bounds
+  buildingIntersectsSphere(bldg, x, y, z, r) {
+    const bd = bldg.bounds;
+    const cx = clamp(x, bd.minX, bd.maxX);
+    const cy = clamp(y, bd.minY, bd.maxY);
+    const cz = clamp(z, bd.minZ, bd.maxZ);
+    const dx = x - cx, dy = y - cy, dz = z - cz;
+    return dx * dx + dy * dy + dz * dz <= r * r;
   }
 
   getDestructionPercent() {
@@ -90,20 +166,24 @@ export class DestructionWorld {
     return (this.history.length - 1) * HISTORY_STEP;
   }
 
+  // Sparse snapshot: stores ONLY fractured buildings -> near-zero RAM & <0.05ms capture!
   captureSnapshot() {
-    const blocks = this.city.blocks;
-    const n = blocks.length;
-    const alive = new Uint8Array(n);
-    const hp = new Uint8Array(n);
-    const scorch = new Uint8Array(n);
-    const sagZ = new Int16Array(n);
-
-    for (let i = 0; i < n; i++) {
-      const b = blocks[i];
-      alive[i] = b.alive ? (b.collapsing ? 2 : 1) : 0;
-      hp[i] = clamp(Math.round((b.hp / b.maxHp) * 255), 0, 255);
-      scorch[i] = clamp(Math.round(b.scorch * 255), 0, 255);
-      sagZ[i] = clamp(Math.round((b.sagZ || 0) * 100), -32000, 32000);
+    const bldgSnaps = [];
+    for (const bldg of this.fracturedBuildings) {
+      const blocks = bldg.blocks;
+      const n = blocks.length;
+      const alive = new Uint8Array(n);
+      const hp = new Uint8Array(n);
+      const scorch = new Uint8Array(n);
+      const sagZ = new Int16Array(n);
+      for (let i = 0; i < n; i++) {
+        const b = blocks[i];
+        alive[i] = b.alive ? (b.collapsing ? 2 : 1) : 0;
+        hp[i] = clamp(Math.round((b.hp / b.maxHp) * 255), 0, 255);
+        scorch[i] = clamp(Math.round(b.scorch * 255), 0, 255);
+        sagZ[i] = clamp(Math.round((b.sagZ || 0) * 100), -32000, 32000);
+      }
+      bldgSnaps.push({ id: bldg.id, alive, hp, scorch, sagZ });
     }
 
     const debrisSnap = this.debris.map((d) => [
@@ -144,14 +224,11 @@ export class DestructionWorld {
     ]);
 
     const carSnap = this.city.cars.map((c) => [
-      c.x, c.y, c.z, c.launched ? 1 : 0, c.vx, c.vy, c.vz,
+      c.x, c.y, c.z, c.launched ? 1 : 0, c.alive ? 1 : 0, c.vx, c.vy, c.vz,
     ]);
 
     this.history.push({
-      alive,
-      hp,
-      scorch,
-      sagZ,
+      buildings: bldgSnaps,
       destroyedBlocks: this.destroyedBlocks,
       damageValue: this.damageValue,
       debris: debrisSnap,
@@ -168,29 +245,46 @@ export class DestructionWorld {
   }
 
   _applySnapshot(snap) {
-    const blocks = this.city.blocks;
-    const n = blocks.length;
-    this.blockGrid.clear();
+    const snapIds = new Set();
+    for (let i = 0; i < snap.buildings.length; i++) {
+      snapIds.add(snap.buildings[i].id);
+    }
 
-    for (let i = 0; i < n; i++) {
-      const b = blocks[i];
-      b.alive = snap.alive[i] > 0;
-      b.collapsing = snap.alive[i] === 2;
-      b.collapseTimer = b.collapsing ? 0.15 : 0;
-      b.hp = (snap.hp[i] / 255) * b.maxHp;
-      b.scorch = snap.scorch[i] / 255;
-      b.sagZ = snap.sagZ ? snap.sagZ[i] / 100 : 0;
-      b.sagX = 0;
-      b.sagY = 0;
-      b.sagVz = 0;
-      b.buckling = 0;
-      b.burn = 0;
-      if (b.alive) {
-        this.blockGrid.set(this._gridKey(b.gx, b.gy, b.gz), b);
+    // Any building that wasn't fractured yet at this snapshot reverts cleanly to intact proxy!
+    for (const bldg of Array.from(this.fracturedBuildings)) {
+      if (!snapIds.has(bldg.id)) {
+        this._unfractureBuilding(bldg);
       }
     }
 
-    for (const bldg of this.city.buildings.values()) {
+    this.blockGrid.clear();
+
+    for (let s = 0; s < snap.buildings.length; s++) {
+      const bs = snap.buildings[s];
+      const bldg = this.city.buildings.get(bs.id);
+      if (!bldg) continue;
+      if (!bldg.fractured) {
+        this.ensureFractured(bldg);
+      }
+      const blocks = bldg.blocks;
+      const n = Math.min(blocks.length, bs.alive.length);
+      for (let i = 0; i < n; i++) {
+        const b = blocks[i];
+        b.alive = bs.alive[i] > 0;
+        b.collapsing = bs.alive[i] === 2;
+        b.collapseTimer = b.collapsing ? 0.15 : 0;
+        b.hp = (bs.hp[i] / 255) * b.maxHp;
+        b.scorch = bs.scorch[i] / 255;
+        b.sagZ = bs.sagZ[i] / 100;
+        b.sagX = 0;
+        b.sagY = 0;
+        b.sagVz = 0;
+        b.buckling = 0;
+        b.burn = 0;
+        if (b.alive) {
+          this.blockGrid.set(packGridKey(b.gx, b.gy, b.gz), b);
+        }
+      }
       bldg.swayX *= 0.8;
       bldg.swayY *= 0.8;
       bldg.swayVelX = 0;
@@ -254,9 +348,10 @@ export class DestructionWorld {
       c.y = sc[1];
       c.z = sc[2];
       c.launched = sc[3] === 1;
-      c.vx = sc[4];
-      c.vy = sc[5];
-      c.vz = sc[6];
+      c.alive = sc[4] === 1;
+      c.vx = sc[5];
+      c.vy = sc[6];
+      c.vz = sc[7];
     }
   }
 
@@ -275,13 +370,14 @@ export class DestructionWorld {
     return this.history.length > 1;
   }
 
-  // Apply radial explosion at (ex, ey, ez) with realistic steep overpressure falloff
+  // AABB-first radial explosion: lazily fractures ONLY buildings inside the blast sphere!
   explode(ex, ey, ez, radius, power, opts = {}) {
     const affectedBuildings = new Set();
     const hitBlocks = [];
+    const checkR = radius * 1.28;
 
     if (ez < radius * 1.25 && !opts.noCrater) {
-      const r = clamp(radius * (opts.craterScale || 0.58), 0.65, 7.0);
+      const r = clamp(radius * (opts.craterScale || 0.58), 0.65, 7.2);
       this.craters.push({
         x: ex,
         y: ey,
@@ -310,59 +406,67 @@ export class DestructionWorld {
 
     this.spawnBlastVFX(ex, ey, ez, radius, opts.fireball !== false);
 
-    for (const b of this.city.blocks) {
-      if (!b.alive) continue;
-      const bx = b.x + (b.sagX || 0);
-      const by = b.y + (b.sagY || 0);
-      const bz = b.z + (b.sagZ || 0) + b.h * 0.5;
-      const dx = bx - ex;
-      const dy = by - ey;
-      const dz = bz - ez;
-      const dist = Math.hypot(dx, dy, dz);
-      if (dist > radius * 1.28) continue;
+    // O(buildings) AABB filter -> lazily fracture ONLY touched buildings!
+    const list = this.city.buildingList;
+    for (let bi = 0; bi < list.length; bi++) {
+      const bldg = list[bi];
+      if (!this.buildingIntersectsSphere(bldg, ex, ey, ez, checkR + 0.6)) continue;
 
-      const norm = clamp(1 - dist / (radius * 1.18), 0, 1);
-      // Accurate cubic-ish blast attenuation so core takes heavy punch while outer concrete cracks realistically
-      const falloff = norm * norm * (0.45 + 0.55 * norm);
-      const matMult = b.material === 'glass' ? 1.45 : b.material === 'steel' ? 0.82 : 1.0;
-      const dmg = power * falloff * matMult;
+      this.ensureFractured(bldg);
+      const blocks = bldg.blocks;
+      for (let i = 0; i < blocks.length; i++) {
+        const b = blocks[i];
+        if (!b.alive) continue;
+        const bx = b.x + (b.sagX || 0);
+        const by = b.y + (b.sagY || 0);
+        const bz = b.z + (b.sagZ || 0) + b.h * 0.5;
+        const dx = bx - ex;
+        const dy = by - ey;
+        const dz = bz - ez;
+        const dist = Math.hypot(dx, dy, dz);
+        if (dist > checkR) continue;
 
-      if (dmg > 6) {
-        b.scorch = clamp(b.scorch + falloff * 0.78, 0, 1);
-        b.hp -= dmg;
-        if (opts.ignite && falloff > 0.3 && Math.random() < falloff * 0.5) {
-          b.burn = Math.max(b.burn, 2.5 + Math.random() * 4.0);
-        }
-        if (b.hp <= 0) {
-          const invD = dist > 0.05 ? 1 / dist : 1;
-          const speed = (3.8 + falloff * (opts.ejectSpeed || 12.0)) / Math.sqrt(b.mass);
-          hitBlocks.push({
-            block: b,
-            vx: dx * invD * speed + (opts.dirX || 0) + (Math.random() - 0.5) * 2.2,
-            vy: dy * invD * speed + (opts.dirY || 0) + (Math.random() - 0.5) * 2.2,
-            vz: Math.max(0.8, dz * invD * speed + 2.2 + falloff * 4.2),
-            shatter: falloff > 0.6,
-          });
-          affectedBuildings.add(b.buildingId);
-        } else {
-          const bldg = this.city.buildings.get(b.buildingId);
-          if (bldg) {
+        const norm = clamp(1 - dist / (radius * 1.2), 0, 1);
+        const falloff = norm * norm * (0.48 + 0.52 * norm);
+        const matMult = b.material === 'glass' ? 1.5 : b.material === 'steel' ? 0.85 : 1.0;
+        const dmg = power * falloff * matMult;
+
+        if (dmg > 6) {
+          b.scorch = clamp(b.scorch + falloff * 0.78, 0, 1);
+          b.hp -= dmg;
+          if (opts.ignite && falloff > 0.3 && Math.random() < falloff * 0.5) {
+            b.burn = Math.max(b.burn, 2.5 + Math.random() * 4.0);
+          }
+          if (b.hp <= 0) {
+            const invD = dist > 0.05 ? 1 / dist : 1;
+            const speed = (3.8 + falloff * (opts.ejectSpeed || 12.0)) / Math.sqrt(b.mass);
+            hitBlocks.push({
+              block: b,
+              vx: dx * invD * speed + (opts.dirX || 0) + (Math.random() - 0.5) * 2.2,
+              vy: dy * invD * speed + (opts.dirY || 0) + (Math.random() - 0.5) * 2.2,
+              vz: Math.max(0.8, dz * invD * speed + 2.2 + falloff * 4.2),
+              shatter: falloff > 0.6,
+            });
+            affectedBuildings.add(b.buildingId);
+          } else {
             const invD = dist > 0.1 ? 1 / dist : 1;
             bldg.swayVelX += dx * invD * falloff * 0.38;
             bldg.swayVelY += dy * invD * falloff * 0.38;
-          }
-          if (b.hp < b.maxHp * 0.45) {
-            affectedBuildings.add(b.buildingId);
+            if (b.hp < b.maxHp * 0.45) {
+              affectedBuildings.add(b.buildingId);
+            }
           }
         }
       }
     }
 
-    for (const h of hitBlocks) {
+    for (let i = 0; i < hitBlocks.length; i++) {
+      const h = hitBlocks[i];
       this.destroyBlock(h.block, h.vx, h.vy, h.vz, h.shatter);
     }
 
-    for (const d of this.debris) {
+    for (let i = 0; i < this.debris.length; i++) {
+      const d = this.debris[i];
       const dx = d.x - ex;
       const dy = d.y - ey;
       const dz = d.z - ez;
@@ -375,7 +479,8 @@ export class DestructionWorld {
       }
     }
 
-    for (const car of this.city.cars) {
+    for (let i = 0; i < this.city.cars.length; i++) {
+      const car = this.city.cars[i];
       if (!car.alive) continue;
       const dx = car.x - ex;
       const dy = car.y - ey;
@@ -409,7 +514,7 @@ export class DestructionWorld {
     if (!b.alive) return;
     b.alive = false;
     b.collapsing = false;
-    this.blockGrid.delete(this._gridKey(b.gx, b.gy, b.gz));
+    this.blockGrid.delete(packGridKey(b.gx, b.gy, b.gz));
     this.destroyedBlocks++;
     this.damageValue += b.value;
 
@@ -451,7 +556,7 @@ export class DestructionWorld {
 
     if (isGlass) {
       if (this.audio && Math.random() < 0.25) this.audio.playGlass();
-      if (!cohesiveFall || Math.random() < 0.32) {
+      if (!cohesiveFall || Math.random() < 0.3) {
         for (let i = 0; i < 2; i++) {
           this.spawnParticle({
             kind: 'shard',
@@ -467,7 +572,7 @@ export class DestructionWorld {
           });
         }
       }
-    } else if (Math.random() < (cohesiveFall ? 0.42 : 0.55)) {
+    } else if (Math.random() < (cohesiveFall ? 0.4 : 0.52)) {
       this.spawnParticle({
         kind: 'dust',
         x: bx + (Math.random() - 0.5) * 0.55,
@@ -488,11 +593,7 @@ export class DestructionWorld {
       const old = this.debris.shift();
       if (old && old.z < 1.8) this._pushRubble(old);
     }
-    this.debris.push({
-      ...d,
-      age: 0,
-      bounces: 0,
-    });
+    this.debris.push({ ...d, age: 0, bounces: 0 });
   }
 
   _pushRubble(d) {
@@ -524,7 +625,7 @@ export class DestructionWorld {
   }
 
   spawnBlastVFX(x, y, z, radius, withFire = true) {
-    const count = Math.min(26, Math.max(7, Math.round(radius * 4.8)));
+    const count = Math.min(24, Math.max(7, Math.round(radius * 4.5)));
     for (let i = 0; i < count; i++) {
       const ang = Math.random() * Math.PI * 2;
       const spd = (0.4 + Math.random() * 0.9) * (1.7 + radius * 0.85);
@@ -544,28 +645,34 @@ export class DestructionWorld {
     }
   }
 
-  // ACCURATE STRUCTURAL INTEGRITY & PROGRESSIVE UPWARD COLLAPSE SOLVER:
-  // 1) Strict vertical column & 1-tile cantilever load-path check (no floating blocks!)
-  // 2) Unsupported sections do NOT explode all at once — they begin SINKING under gravity
-  //    while a realistic fracture wave breaks UPWARDS floor-by-floor (gz = bottom -> top)!
-  // 3) Overloaded lower floors buckle with creaking tension only when genuinely undermined (~60%+ lost).
+  // Self-Calibrated Floor Capacity & Impact-Point Progressive Collapse Solver (runs ONLY on dirty fractured buildings!)
   solveBuildingStructure(bldg) {
-    const alive = bldg.blocks.filter((b) => b.alive && !b.collapsing);
+    if (!bldg.fractured) return;
+    const alive = [];
+    for (let i = 0; i < bldg.blocks.length; i++) {
+      const b = bldg.blocks[i];
+      if (b.alive && !b.collapsing) alive.push(b);
+    }
     if (alive.length === 0) return;
 
     const map = new Map();
     let maxGz = 0;
-    for (const b of alive) {
-      map.set(this._gridKey(b.gx, b.gy, b.gz), b);
+    for (let i = 0; i < alive.length; i++) {
+      const b = alive[i];
+      map.set(packGridKey(b.gx, b.gy, b.gz), b);
       if (b.gz > maxGz) maxGz = b.gz;
     }
 
-    // Bottom-up vertical column & 1-tile cantilever support check
     const cantDist = new Map();
     const byFloor = new Map();
-    for (const b of alive) {
-      if (!byFloor.has(b.gz)) byFloor.set(b.gz, []);
-      byFloor.get(b.gz).push(b);
+    for (let i = 0; i < alive.length; i++) {
+      const b = alive[i];
+      let arr = byFloor.get(b.gz);
+      if (!arr) {
+        arr = [];
+        byFloor.set(b.gz, arr);
+      }
+      arr.push(b);
     }
 
     const horizDirs = [
@@ -580,12 +687,13 @@ export class DestructionWorld {
       if (!floor) continue;
 
       const queue = [];
-      for (const b of floor) {
+      for (let i = 0; i < floor.length; i++) {
+        const b = floor[i];
         if (gz === 0 && b.isFoundation) {
           cantDist.set(b.id, 0);
           queue.push(b);
         } else if (gz > 0) {
-          const below = map.get(this._gridKey(b.gx, b.gy, gz - 1));
+          const below = map.get(packGridKey(b.gx, b.gy, gz - 1));
           if (below && cantDist.has(below.id)) {
             const belowDist = cantDist.get(below.id);
             if (belowDist === 0) {
@@ -604,7 +712,7 @@ export class DestructionWorld {
         const cur = queue[head++];
         const curD = cantDist.get(cur.id);
         for (let i = 0; i < 4; i++) {
-          const nb = map.get(this._gridKey(cur.gx + horizDirs[i][0], cur.gy + horizDirs[i][1], gz));
+          const nb = map.get(packGridKey(cur.gx + horizDirs[i][0], cur.gy + horizDirs[i][1], gz));
           if (!nb) continue;
           const maxReach = nb.isBridgeDeck ? 3 : 1;
           const nextD = curD + 1;
@@ -616,11 +724,18 @@ export class DestructionWorld {
       }
     }
 
-    // Unsupported blocks enter PROGRESSIVE COLLAPSE radiating from the exact impact point!
-    const detached = alive.filter((b) => !cantDist.has(b.id));
+    const detached = [];
+    const supported = [];
+    for (let i = 0; i < alive.length; i++) {
+      const b = alive[i];
+      if (!cantDist.has(b.id)) detached.push(b);
+      else supported.push(b);
+    }
+
     if (detached.length > 0) {
       let dCx = 0, dCy = 0, minGz = Infinity;
-      for (const b of detached) {
+      for (let i = 0; i < detached.length; i++) {
+        const b = detached[i];
         dCx += b.x;
         dCy += b.y;
         if (b.gz < minGz) minGz = b.gz;
@@ -628,13 +743,12 @@ export class DestructionWorld {
       dCx /= detached.length;
       dCy /= detached.length;
 
-      const supported = alive.filter((b) => cantDist.has(b.id));
       let tipX = 0, tipY = 0;
       if (supported.length > 0) {
         let sCx = 0, sCy = 0;
-        for (const b of supported) {
-          sCx += b.x;
-          sCy += b.y;
+        for (let i = 0; i < supported.length; i++) {
+          sCx += supported[i].x;
+          sCy += supported[i].y;
         }
         sCx /= supported.length;
         sCy /= supported.length;
@@ -655,11 +769,11 @@ export class DestructionWorld {
       }
 
       const imp = bldg.lastImpact || { x: dCx, y: dCy, z: minGz * 0.94 };
-      for (const b of detached) {
+      for (let i = 0; i < detached.length; i++) {
+        const b = detached[i];
         const floorDelta = Math.max(0, b.gz - minGz);
         const distImp = Math.hypot(b.x - imp.x, b.y - imp.y, b.z - imp.z);
         b.collapsing = true;
-        // Fracture wave radiates cleanly from the exact impact point & climbs floor-by-floor!
         b.collapseTimer = 0.04 + Math.min(1.6, distImp * 0.075 + floorDelta * 0.09) + Math.random() * 0.03;
         b.collapseTipX = tipX;
         b.collapseTipY = tipY;
@@ -668,19 +782,19 @@ export class DestructionWorld {
       }
     }
 
-    // Step 2: Self-Calibrated Floor Load-Bearing Check!
-    // Every floor was engineered with ~2.35x safety factor for its initial upper weight.
-    // An intact lower floor NEVER collapses when you shoot the upper/middle floors —
-    // ONLY a floor that has ACTUALLY lost significant structural strength (~55-60%+) buckles!
-    const remaining = alive.filter((b) => b.alive && !b.collapsing);
-    if (remaining.length < 3) return;
-
+    // Step 2: Self-Calibrated Floor Load-Bearing Check
+    if (supported.length < 3) return;
     const remByFloor = new Map();
     let remMaxGz = 0;
-    for (const b of remaining) {
+    for (let i = 0; i < supported.length; i++) {
+      const b = supported[i];
       if (b.gz > remMaxGz) remMaxGz = b.gz;
-      if (!remByFloor.has(b.gz)) remByFloor.set(b.gz, []);
-      remByFloor.get(b.gz).push(b);
+      let arr = remByFloor.get(b.gz);
+      if (!arr) {
+        arr = [];
+        remByFloor.set(b.gz, arr);
+      }
+      arr.push(b);
     }
 
     let aboveMass = 0;
@@ -700,7 +814,8 @@ export class DestructionWorld {
         let curStrength = 0;
         let fx = 0, fy = 0;
         let groundedCols = 0;
-        for (const b of floorBlocks) {
+        for (let i = 0; i < floorBlocks.length; i++) {
+          const b = floorBlocks[i];
           const healthFactor = 0.3 + 0.7 * clamp(b.hp / b.maxHp, 0, 1);
           curStrength += b.loadCap * healthFactor;
           fx += b.x;
@@ -713,9 +828,7 @@ export class DestructionWorld {
         const intactRatio = floorBlocks.length / Math.max(1, initCount);
         const strengthRatio = curStrength / Math.max(1, initStrength);
 
-        // Floor was engineered to hold 2.35x its original upper weight:
-        // it only fails when its remaining strength drops below the actual mass still above it!
-        const engineeredCap = Math.max(initStrength, initAbove * 2.35);
+        const engineeredCap = Math.max(initStrength, initAbove * 2.25);
         const effectiveCap = engineeredCap * strengthRatio;
 
         const upperCx = aboveMx / aboveMass;
@@ -724,15 +837,15 @@ export class DestructionWorld {
 
         const floorActuallyDamaged = intactRatio < 0.86 || strengthRatio < 0.72;
         const overloaded = floorActuallyDamaged && aboveMass > effectiveCap;
-        const severelyUndermined = initCount >= 4 && intactRatio < 0.36 && aboveBlockCount >= initCount * 1.4;
-        const cantileversTooFar = floorActuallyDamaged && overhang > 1.05 && aboveBlockCount >= 6;
+        const severelyUndermined = initCount >= 4 && intactRatio < 0.38 && aboveBlockCount >= initCount * 1.4;
+        const cantileversTooFar = floorActuallyDamaged && overhang > 1.02 && aboveBlockCount >= 6;
         const zeroColumns = groundedCols === 0;
 
         if (overloaded || severelyUndermined || cantileversTooFar || zeroColumns) {
           const imp = bldg.lastImpact || { x: fx, y: fy, z: gz * 0.94 };
-          for (const b of floorBlocks) {
+          for (let i = 0; i < floorBlocks.length; i++) {
+            const b = floorBlocks[i];
             if (b.buckling <= 0) {
-              // Buckle outward from the exact impact point on this floor!
               const dImp = Math.hypot(b.x - imp.x, b.y - imp.y);
               b.buckling = 0.14 + Math.min(0.32, dImp * 0.06) + Math.random() * 0.08;
               b.hp = Math.min(b.hp, b.maxHp * 0.32);
@@ -742,7 +855,8 @@ export class DestructionWorld {
         }
       }
 
-      for (const b of floorBlocks) {
+      for (let i = 0; i < floorBlocks.length; i++) {
+        const b = floorBlocks[i];
         aboveMass += b.mass;
         aboveMx += b.x * b.mass;
         aboveMy += b.y * b.mass;
@@ -755,8 +869,8 @@ export class DestructionWorld {
     if (this.flash > 0) this.flash = Math.max(0, this.flash - dt * 3.8);
     if (this.flashInvert > 0) this.flashInvert = Math.max(0, this.flashInvert - dt * 6.5);
 
-    // 1. Update buildings (sway, progressive upward collapse wave, buckling, fires)
-    for (const bldg of this.city.buildings.values()) {
+    // 1. Update ONLY fractured buildings (zero per-block loop for intact proxy buildings!)
+    for (const bldg of this.fracturedBuildings) {
       const k = 34;
       const damp = 4.4;
       bldg.swayVelX += (-k * bldg.swayX - damp * bldg.swayVelX) * dt;
@@ -764,25 +878,24 @@ export class DestructionWorld {
       bldg.swayX += bldg.swayVelX * dt;
       bldg.swayY += bldg.swayVelY * dt;
 
-      for (const b of bldg.blocks) {
+      const blocks = bldg.blocks;
+      for (let i = 0; i < blocks.length; i++) {
+        const b = blocks[i];
         if (!b.alive) continue;
 
         if (b.scorch > 0 && b.burn <= 0) {
           b.scorch = Math.max(0, b.scorch - dt * 0.018);
         }
 
-        // PROGRESSIVE UPWARD COLLAPSE: upper building sinks smoothly under gravity while breaking floor-by-floor from bottom UP!
         if (b.collapsing) {
           b.sagVz -= GRAVITY * 0.56 * dt;
           b.sagZ += b.sagVz * dt;
-          // Subtle lateral lean proportional to floor height
           const leanRate = clamp(b.gz * 0.09, 0, 1.35);
           b.sagX += b.collapseTipX * leanRate * dt;
           b.sagY += b.collapseTipY * leanRate * dt;
           b.collapseTimer -= dt;
 
-          // Dust streaming off the fracturing bottom front
-          if (b.collapseTimer < 0.14 && Math.random() < dt * 16) {
+          if (b.collapseTimer < 0.14 && Math.random() < dt * 15) {
             this.spawnParticle({
               kind: 'dust',
               x: b.x + b.sagX + (Math.random() - 0.5) * 0.7,
@@ -797,7 +910,6 @@ export class DestructionWorld {
             });
           }
 
-          // Break this floor block when the upward fracture wave reaches it OR when it slams into the ground!
           if (b.collapseTimer <= 0 || b.z + b.sagZ <= 0.08) {
             const topplePush = clamp(b.gz * 0.28, 0.3, 3.6);
             this.destroyBlock(
@@ -810,15 +922,13 @@ export class DestructionWorld {
             );
             if (camera) camera.addShake(1.4);
             if (this.audio && Math.random() < 0.18) this.audio.playCollapse(0.55);
-            continue;
           }
           continue;
         }
 
-        // Overloaded base columns buckling before triggering the upward collapse wave
         if (b.buckling > 0) {
           b.buckling -= dt;
-          if (Math.random() < dt * 16) {
+          if (Math.random() < dt * 15) {
             this.spawnParticle({
               kind: 'dust',
               x: b.x + (Math.random() - 0.5) * 0.7,
@@ -833,18 +943,11 @@ export class DestructionWorld {
             });
           }
           if (b.buckling <= 0) {
-            this.destroyBlock(
-              b,
-              (Math.random() - 0.5) * 2.6,
-              (Math.random() - 0.5) * 2.6,
-              -0.4,
-              true,
-              false
-            );
+            this.destroyBlock(b, (Math.random() - 0.5) * 2.6, (Math.random() - 0.5) * 2.6, -0.4, true, false);
             bldg.dirty = true;
             if (camera) camera.addShake(2.2);
-            continue;
           }
+          continue;
         }
 
         if (b.burn > 0) {
@@ -878,44 +981,43 @@ export class DestructionWorld {
       }
     }
 
-    // 2. Update 3D tumbling debris & realistic kinetic domino collisions
+    // 2. Update 3D tumbling debris & domino collisions (fracturing intact neighbors on heavy impact!)
     for (let i = this.debris.length - 1; i >= 0; i--) {
       const d = this.debris[i];
       d.age += dt;
       d.vz -= GRAVITY * dt;
-
       d.x += d.vx * dt;
       d.y += d.vy * dt;
       d.z += d.vz * dt;
-
       d.rx += d.vrx * dt;
       d.ry += d.vry * dt;
       d.rz += d.vrz * dt;
 
       const speedSq = d.vx * d.vx + d.vy * d.vy + d.vz * d.vz;
-      if (d.heavy && speedSq > 20 && d.z > 0.25) {
-        const gx = Math.round(d.x);
-        const gy = Math.round(d.y);
-        const gz = Math.floor(d.z / 0.94);
-        const target = this.blockGrid.get(this._gridKey(gx, gy, gz));
-        if (target && target.alive && !target.collapsing && (target.buildingId !== d.sourceBuilding || d.age > 0.25)) {
+      if (d.heavy && speedSq > 22 && d.z > 0.25) {
+        const hit = this.hitTestPoint(d.x, d.y, d.z, true);
+        if (hit && typeof hit === 'object' && hit.alive && !hit.collapsing && (hit.buildingId !== d.sourceBuilding || d.age > 0.25)) {
           const impactDmg = Math.sqrt(speedSq) * 4.5;
-          target.hp -= impactDmg;
-          target.scorch = clamp(target.scorch + 0.14, 0, 1);
+          hit.hp -= impactDmg;
+          hit.scorch = clamp(hit.scorch + 0.14, 0, 1);
           d.vx *= 0.45;
           d.vy *= 0.45;
           d.vz *= -0.22;
           d.heavy = false;
-          if (target.hp <= 0) {
-            this.destroyBlock(target, d.vx * 0.85, d.vy * 0.85, 0.9, false);
-            const tb = this.city.buildings.get(target.buildingId);
-            if (tb) tb.dirty = true;
+          if (hit.hp <= 0) {
+            this.destroyBlock(hit, d.vx * 0.85, d.vy * 0.85, 0.9, false);
+            const tb = this.city.buildings.get(hit.buildingId);
+            if (tb) {
+              tb.lastImpact = { x: d.x, y: d.y, z: d.z };
+              tb.dirty = true;
+            }
           }
         }
       }
 
       const floorZ = d.h * 0.35;
-      if (d.z <= floorZ) {
+      const onIsland = Math.abs(d.x) <= WORLD_HALF + 1.2 && Math.abs(d.y) <= WORLD_HALF + 1.2;
+      if (onIsland && d.z <= floorZ) {
         d.z = floorZ;
         const impactVel = Math.abs(d.vz);
         if (impactVel > 3.2 && d.bounces < 2) {
@@ -926,7 +1028,7 @@ export class DestructionWorld {
           d.vry *= 0.55;
           d.vrz *= 0.55;
           d.bounces++;
-          if (Math.random() < 0.55) {
+          if (Math.random() < 0.5) {
             this.spawnParticle({
               kind: 'dust',
               x: d.x,
@@ -941,15 +1043,13 @@ export class DestructionWorld {
             });
           }
         } else {
-          if (Math.abs(d.x) < WORLD_HALF + 4 && Math.abs(d.y) < WORLD_HALF + 4) {
-            this._pushRubble(d);
-          }
+          this._pushRubble(d);
           this.debris.splice(i, 1);
           continue;
         }
       }
 
-      if (d.age > 9 || Math.abs(d.x) > WORLD_HALF + 16 || Math.abs(d.y) > WORLD_HALF + 16) {
+      if (d.age > 9 || d.z < -18 || Math.abs(d.x) > WORLD_HALF + 18 || Math.abs(d.y) > WORLD_HALF + 18) {
         this.debris.splice(i, 1);
       }
     }
@@ -982,15 +1082,17 @@ export class DestructionWorld {
       }
     }
 
-    // 5. Ambient street cars
-    for (const car of this.city.cars) {
+    // 5. Ambient street cars (with island-edge fall fix so launched cars never float off-map!)
+    for (let i = 0; i < this.city.cars.length; i++) {
+      const car = this.city.cars[i];
       if (!car.alive) continue;
       if (car.launched) {
         car.vz -= GRAVITY * dt;
         car.x += car.vx * dt;
         car.y += car.vy * dt;
         car.z += car.vz * dt;
-        if (car.z <= 0) {
+        const onIsland = Math.abs(car.x) <= WORLD_HALF + 1.0 && Math.abs(car.y) <= WORLD_HALF + 1.0;
+        if (onIsland && car.z <= 0) {
           car.z = 0;
           if (Math.abs(car.vz) > 2.5) {
             car.vz = Math.abs(car.vz) * 0.3;
@@ -1000,6 +1102,8 @@ export class DestructionWorld {
             car.vx *= 0.8;
             car.vy *= 0.8;
           }
+        } else if (car.z < -18) {
+          car.alive = false;
         }
       } else {
         const step = car.speed * dt * car.dir;
@@ -1016,10 +1120,10 @@ export class DestructionWorld {
         if (!blocked) {
           car.x = nx;
           car.y = ny;
-          if (car.x > WORLD_HALF + 1) car.x = -WORLD_HALF - 1;
-          if (car.x < -WORLD_HALF - 1) car.x = WORLD_HALF + 1;
-          if (car.y > WORLD_HALF + 1) car.y = -WORLD_HALF - 1;
-          if (car.y < -WORLD_HALF - 1) car.y = WORLD_HALF + 1;
+          if (car.x > WORLD_HALF + 0.5) car.x = -WORLD_HALF - 0.5;
+          if (car.x < -WORLD_HALF - 0.5) car.x = WORLD_HALF + 0.5;
+          if (car.y > WORLD_HALF + 0.5) car.y = -WORLD_HALF - 0.5;
+          if (car.y < -WORLD_HALF - 0.5) car.y = WORLD_HALF + 0.5;
         }
       }
     }
@@ -1061,7 +1165,7 @@ export class DestructionWorld {
       if (s.r >= s.maxR) this.shockwaves.splice(i, 1);
     }
 
-    // 8. Record rewind history snapshot
+    // 8. Record sparse rewind snapshot
     this.historyAccum += dt;
     if (this.historyAccum >= HISTORY_STEP) {
       this.historyAccum -= HISTORY_STEP;

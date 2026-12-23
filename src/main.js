@@ -241,10 +241,16 @@ function getCanvasCoords(e) {
 
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
+let hoverScreenX = null;
+let hoverScreenY = null;
+let hoverDirty = false;
+
 canvas.addEventListener('pointerdown', (e) => {
   audio.unlock();
   canvas.setPointerCapture(e.pointerId);
   const pt = getCanvasCoords(e);
+  hoverScreenX = pt.x;
+  hoverScreenY = pt.y;
   activePointers.set(e.pointerId, pt);
 
   if (activePointers.size === 2) {
@@ -271,7 +277,7 @@ canvas.addEventListener('pointerdown', (e) => {
 
   if (e.button === 0) {
     if (rewindToggled) stopRewindMode();
-    const hit = camera.raycast(pt.x, pt.y, world.city.blocks);
+    const hit = camera.raycast(pt.x, pt.y, world.city.buildingList);
     weapons.onPointerMove(hit);
     weapons.onPointerDown(hit);
   }
@@ -304,8 +310,10 @@ canvas.addEventListener('pointermove', (e) => {
     return;
   }
 
-  const hit = camera.raycast(pt.x, pt.y, world.city.blocks);
-  weapons.onPointerMove(hit);
+  // Defer raycast to 1x per animation frame so high-polling mice never stutter!
+  hoverScreenX = pt.x;
+  hoverScreenY = pt.y;
+  hoverDirty = true;
 });
 
 function handlePointerEnd(e) {
@@ -317,7 +325,7 @@ function handlePointerEnd(e) {
   }
   if (activePointers.size === 0) {
     const pt = getCanvasCoords(e);
-    const hit = camera.raycast(pt.x, pt.y, world.city.blocks);
+    const hit = camera.raycast(pt.x, pt.y, world.city.buildingList);
     weapons.onPointerUp(hit);
   }
 }
@@ -325,7 +333,10 @@ function handlePointerEnd(e) {
 canvas.addEventListener('pointerup', handlePointerEnd);
 canvas.addEventListener('pointercancel', handlePointerEnd);
 canvas.addEventListener('pointerleave', () => {
-  if (!weapons.aiming && !weapons.laser.active && !weapons.cannon.active) {
+  hoverScreenX = null;
+  hoverScreenY = null;
+  hoverDirty = false;
+  if (!weapons.aiming && !weapons.laser.active && !weapons.saw.active && !weapons.cannon.active) {
     weapons.hover = null;
   }
 });
@@ -418,9 +429,17 @@ function loop(now) {
   if (keys.has('d') || keys.has('arrowright')) panX -= 1;
   if (panX !== 0 || panY !== 0) {
     camera.panByScreenDelta(panX * 480 * rawDt, panY * 480 * rawDt);
+    hoverDirty = true;
   }
 
   camera.update(rawDt);
+
+  // At most 1 hover raycast per frame!
+  if (hoverDirty && hoverScreenX !== null && !isPanning) {
+    hoverDirty = false;
+    const hit = camera.raycast(hoverScreenX, hoverScreenY, world.city.buildingList);
+    weapons.onPointerMove(hit);
+  }
 
   if (isRewinding()) {
     world.rewinding = true;

@@ -1,12 +1,13 @@
-// Procedural Minimalist Megalopolis Generator — Massive 72x72 Architectural Skyline
+// Procedural Minimalist Megalopolis Generator with Lazy-Fracture Proxy Tiers
+// Buildings render & raycast as ultra-fast architectural proxy volumes until exploded/hit!
 import { mulberry32 } from './math.js';
 
-export const WORLD_HALF = 36; // Sprawling 72x72 megalopolis (~1.9x larger again!)
+export const WORLD_HALF = 38; // Spacious 76x76 architectural megalopolis
 
 export const MATERIALS = {
   concrete: {
     name: 'concrete',
-    hp: 250,
+    hp: 225,
     mass: 1.25,
     loadCap: 10.5,
     value: 480000,
@@ -15,7 +16,7 @@ export const MATERIALS = {
   },
   glass: {
     name: 'glass',
-    hp: 110,
+    hp: 95,
     mass: 0.78,
     loadCap: 6.8,
     value: 660000,
@@ -24,7 +25,7 @@ export const MATERIALS = {
   },
   steel: {
     name: 'steel',
-    hp: 380,
+    hp: 340,
     mass: 1.45,
     loadCap: 16.5,
     value: 820000,
@@ -33,7 +34,7 @@ export const MATERIALS = {
   },
   plaster: {
     name: 'plaster',
-    hp: 185,
+    hp: 165,
     mass: 1.0,
     loadCap: 8.5,
     value: 360000,
@@ -42,7 +43,7 @@ export const MATERIALS = {
   },
   bridge: {
     name: 'bridge',
-    hp: 300,
+    hp: 265,
     mass: 1.35,
     loadCap: 15.0,
     value: 540000,
@@ -51,7 +52,7 @@ export const MATERIALS = {
   },
   foliage: {
     name: 'foliage',
-    hp: 40,
+    hp: 35,
     mass: 0.25,
     loadCap: 2.2,
     value: 20000,
@@ -60,7 +61,7 @@ export const MATERIALS = {
   },
   accent: {
     name: 'accent',
-    hp: 215,
+    hp: 195,
     mass: 1.1,
     loadCap: 9.2,
     value: 440000,
@@ -79,9 +80,9 @@ export const CITY_PRESETS = [
 let nextBlockId = 1;
 let nextBuildingId = 1;
 
-function makeBlock(opts) {
+export function makeBlock(opts) {
   const mat = MATERIALS[opts.material] || MATERIALS.concrete;
-  const baseScale = opts.gz === 0 && opts.material !== 'foliage' ? 1.15 : 1.0;
+  const baseScale = opts.gz === 0 && opts.material !== 'foliage' ? 1.12 : 1.0;
   const maxHp = Math.round(mat.hp * (opts.hpScale || 1) * baseScale);
   return {
     id: nextBlockId++,
@@ -122,137 +123,14 @@ function makeBlock(opts) {
   };
 }
 
-function clampFloors(v, min, max) {
-  return v < min ? min : v > max ? max : v;
-}
+// Materialize the exact 1x1 structural voxel blocks of a building ONLY when it is first hit/exploded!
+export function materializeBuildingBlocks(bldg) {
+  const bp = bldg.blueprint;
+  const out = [];
+  const bId = bldg.id;
 
-export function generateCity(seed, presetId = 'metropolis') {
-  nextBlockId = 1;
-  nextBuildingId = 1;
-  const rand = mulberry32(seed);
-
-  const blocks = [];
-  const buildings = new Map();
-  const roads = [];
-  const parks = [];
-  const cars = [];
-  const river = { enabled: false, axis: 'y', pos: 6, width: 4.8 };
-
-  // Massive 6x6 grand avenue grid across [-36, +36] -> up to 36 distinct urban blocks!
-  const aveX = [-24, -14, -4, 6, 16, 26];
-  const aveY = [-24, -14, -4, 6, 16, 26];
-
-  if (presetId === 'riverfront') {
-    river.enabled = true;
-    river.axis = rand() > 0.5 ? 'x' : 'y';
-    river.pos = 6;
-    river.width = 4.8;
-  } else if (presetId === 'megablocks') {
-    river.enabled = true;
-    river.axis = 'y';
-    river.pos = 16;
-    river.width = 5.0;
-  }
-
-  for (const rx of aveX) {
-    if (river.enabled && river.axis === 'x' && Math.abs(rx - river.pos) < 3.0) continue;
-    roads.push({ axis: 'x', pos: rx, width: 2.5 });
-  }
-  for (const ry of aveY) {
-    if (river.enabled && river.axis === 'y' && Math.abs(ry - river.pos) < 3.0) continue;
-    roads.push({ axis: 'y', pos: ry, width: 2.5 });
-  }
-
-  function isClearCell(x, y) {
-    if (x < -WORLD_HALF + 1 || x > WORLD_HALF - 1 || y < -WORLD_HALF + 1 || y > WORLD_HALF - 1) {
-      return false;
-    }
-    for (const r of roads) {
-      const coord = r.axis === 'x' ? x : y;
-      if (Math.abs(coord - r.pos) < r.width * 0.5 + 0.6) return false;
-    }
-    if (river.enabled) {
-      const coord = river.axis === 'x' ? x : y;
-      if (Math.abs(coord - river.pos) < river.width * 0.5 + 0.75) return false;
-    }
-    return true;
-  }
-
-  function registerBuilding(bId, bBlocks, name) {
-    if (bBlocks.length === 0) return;
-    buildings.set(bId, {
-      id: bId,
-      name,
-      blocks: bBlocks,
-      initialCount: bBlocks.length,
-      swayX: 0,
-      swayY: 0,
-      swayVelX: 0,
-      swayVelY: 0,
-      dirty: false,
-    });
-    for (const b of bBlocks) blocks.push(b);
-  }
-
-  // Multi-pier grand bridges across river
-  if (river.enabled) {
-    for (const r of roads) {
-      if (r.axis === river.axis) continue;
-      const bId = nextBuildingId++;
-      const bridgeBlocks = [];
-      const spanHalf = Math.ceil(river.width * 0.5) + 1;
-      for (let i = -spanHalf; i <= spanHalf; i++) {
-        const isPier = Math.abs(i) === spanHalf || i === 0;
-        for (let lane = -1; lane <= 0; lane++) {
-          const bx = river.axis === 'x' ? river.pos + i : r.pos + lane + 0.5;
-          const by = river.axis === 'x' ? r.pos + lane + 0.5 : river.pos + i;
-          if (isPier) {
-            bridgeBlocks.push(
-              makeBlock({
-                buildingId: bId,
-                gx: Math.round(bx),
-                gy: Math.round(by),
-                gz: 0,
-                x: bx,
-                y: by,
-                z: 0,
-                w: 0.9,
-                d: 0.9,
-                h: 0.94,
-                material: 'steel',
-                style: 'solid',
-              })
-            );
-          }
-          bridgeBlocks.push(
-            makeBlock({
-              buildingId: bId,
-              gx: Math.round(bx),
-              gy: Math.round(by),
-              gz: 1,
-              x: bx,
-              y: by,
-              z: 0.94,
-              w: 1.0,
-              d: 1.0,
-              h: 0.36,
-              material: 'bridge',
-              style: 'deck',
-              floating: !isPier,
-              isBridgeDeck: true,
-            })
-          );
-        }
-      }
-      registerBuilding(bId, bridgeBlocks, 'Bridge');
-    }
-  }
-
-  // Hollow-core architectural skyscraper with multi-tier setbacks & spires (fast & iconic!)
-  function buildTower(x0, y0, w, d, floors, material, style, setback = true) {
-    const bId = nextBuildingId++;
-    const bBlocks = [];
-    const swayPhase = rand() * Math.PI * 2;
+  if (bp.kind === 'tower') {
+    const { x0, y0, w, d, floors, material, style, setback, swayPhase, spireSteps } = bp;
     const coreMat = floors >= 11 ? 'steel' : material;
 
     for (let z = 0; z < floors; z++) {
@@ -277,7 +155,7 @@ export function generateCity(seed, presetId = 'metropolis') {
 
           const mat = !isEdge ? coreMat : material;
           const isLobby = z === 0 && isEdge && floors >= 6;
-          bBlocks.push(
+          out.push(
             makeBlock({
               buildingId: bId,
               gx: x0 + ix,
@@ -299,13 +177,12 @@ export function generateCity(seed, presetId = 'metropolis') {
       }
     }
 
-    if (floors >= 10 && rand() > 0.25) {
+    if (spireSteps > 0) {
       const cx = x0 + Math.floor(w * 0.5);
       const cy = y0 + Math.floor(d * 0.5);
-      const spireSteps = floors >= 16 ? 3 : 2;
       for (let s = 0; s < spireSteps; s++) {
         const size = s === 0 ? 0.68 : s === 1 ? 0.34 : 0.18;
-        bBlocks.push(
+        out.push(
           makeBlock({
             buildingId: bId,
             gx: cx,
@@ -325,26 +202,13 @@ export function generateCity(seed, presetId = 'metropolis') {
         );
       }
     }
-
-    registerBuilding(bId, bBlocks, floors >= 15 ? 'Supertall' : 'Tower');
-  }
-
-  // Grand Skybridge Citadel landmark (twin 18-22 floor supertalls with double skybridges!)
-  function buildSkybridgeLandmark(minX, minY, pw, pd) {
-    const bId = nextBuildingId++;
-    const bBlocks = [];
-    const h1 = 17 + Math.floor(rand() * 5);
-    const swayPhase = rand() * Math.PI * 2;
-    const t1x = minX;
-    const t2x = minX + pw - 2;
-    const ty = minY + Math.floor((pd - 3) * 0.5);
-    const td = Math.min(3, pd);
-
+  } else if (bp.kind === 'skybridge') {
+    const { t1x, t2x, ty, td, h1, bridges, swayPhase } = bp;
     for (const tx of [t1x, t2x]) {
       for (let z = 0; z < h1; z++) {
         for (let ix = 0; ix < 2; ix++) {
           for (let iy = 0; iy < td; iy++) {
-            bBlocks.push(
+            out.push(
               makeBlock({
                 buildingId: bId,
                 gx: tx + ix,
@@ -366,12 +230,10 @@ export function generateCity(seed, presetId = 'metropolis') {
         }
       }
     }
-
-    const bridges = [Math.floor(h1 * 0.45), Math.floor(h1 * 0.74)];
     for (const bz of bridges) {
       for (let bx = t1x + 2; bx < t2x; bx++) {
         for (let iy = 0; iy < Math.min(2, td); iy++) {
-          bBlocks.push(
+          out.push(
             makeBlock({
               buildingId: bId,
               gx: bx,
@@ -393,19 +255,400 @@ export function generateCity(seed, presetId = 'metropolis') {
         }
       }
     }
-    registerBuilding(bId, bBlocks, 'Skybridge Citadel');
+  } else if (bp.kind === 'bridge') {
+    const { riverAxis, riverPos, roadPos, spanHalf } = bp;
+    for (let i = -spanHalf; i <= spanHalf; i++) {
+      const isPier = Math.abs(i) === spanHalf || i === 0;
+      for (let lane = -1; lane <= 0; lane++) {
+        const bx = riverAxis === 'x' ? riverPos + i : roadPos + lane + 0.5;
+        const by = riverAxis === 'x' ? roadPos + lane + 0.5 : riverPos + i;
+        if (isPier) {
+          out.push(
+            makeBlock({
+              buildingId: bId,
+              gx: Math.round(bx),
+              gy: Math.round(by),
+              gz: 0,
+              x: bx,
+              y: by,
+              z: 0,
+              w: 0.9,
+              d: 0.9,
+              h: 0.94,
+              material: 'steel',
+              style: 'solid',
+            })
+          );
+        }
+        out.push(
+          makeBlock({
+            buildingId: bId,
+            gx: Math.round(bx),
+            gy: Math.round(by),
+            gz: 1,
+            x: bx,
+            y: by,
+            z: 0.94,
+            w: 1.0,
+            d: 1.0,
+            h: 0.36,
+            material: 'bridge',
+            style: 'deck',
+            floating: !isPier,
+            isBridgeDeck: true,
+          })
+        );
+      }
+    }
+  } else if (bp.kind === 'monument') {
+    const { obX, obY } = bp;
+    for (let z = 0; z < 5; z++) {
+      out.push(
+        makeBlock({
+          buildingId: bId,
+          gx: obX,
+          gy: obY,
+          gz: z,
+          x: obX,
+          y: obY,
+          z: z * 0.88,
+          w: 0.78 - z * 0.11,
+          d: 0.78 - z * 0.11,
+          h: 0.88,
+          material: 'concrete',
+          style: 'solid',
+        })
+      );
+    }
+  } else if (bp.kind === 'tree') {
+    const { x, y } = bp;
+    out.push(
+      makeBlock({
+        buildingId: bId,
+        gx: x,
+        gy: y,
+        gz: 0,
+        x,
+        y,
+        z: 0,
+        w: 0.24,
+        d: 0.24,
+        h: 0.58,
+        material: 'plaster',
+        style: 'solid',
+      }),
+      makeBlock({
+        buildingId: bId,
+        gx: x,
+        gy: y,
+        gz: 1,
+        x,
+        y,
+        z: 0.58,
+        w: 0.84,
+        d: 0.84,
+        h: 0.84,
+        material: 'foliage',
+        style: 'tree',
+      })
+    );
   }
 
-  const xBounds = [-WORLD_HALF + 1, ...aveX, WORLD_HALF - 1];
-  const yBounds = [-WORLD_HALF + 1, ...aveY, WORLD_HALF - 1];
+  return out;
+}
+
+function clampFloors(v, min, max) {
+  return v < min ? min : v > max ? max : v;
+}
+
+// Compute tight 3D bounding box from a building's proxy tiers
+function computeBounds(tiers) {
+  let minX = Infinity, maxX = -Infinity;
+  let minY = Infinity, maxY = -Infinity;
+  let minZ = Infinity, maxZ = -Infinity;
+  for (const t of tiers) {
+    if (t.x0 < minX) minX = t.x0;
+    if (t.x1 > maxX) maxX = t.x1;
+    if (t.y0 < minY) minY = t.y0;
+    if (t.y1 > maxY) maxY = t.y1;
+    if (t.z0 < minZ) minZ = t.z0;
+    if (t.z1 > maxZ) maxZ = t.z1;
+  }
+  return {
+    minX, maxX, minY, maxY, minZ, maxZ,
+    cx: (minX + maxX) * 0.5,
+    cy: (minY + maxY) * 0.5,
+    cz: (minZ + maxZ) * 0.5,
+  };
+}
+
+// Estimate exact block count & value without instantiating block objects up front!
+function estimateTowerStats(w, d, floors, material, setback, spireSteps) {
+  const mat = MATERIALS[material] || MATERIALS.concrete;
+  let count = 0;
+  let val = 0;
+  for (let z = 0; z < floors; z++) {
+    let insetX = 0, insetY = 0;
+    if (setback && floors >= 9) {
+      if (z >= Math.floor(floors * 0.56) && w >= 4) insetX = 1;
+      if (z >= Math.floor(floors * 0.7) && d >= 4) insetY = 1;
+      if (z >= Math.floor(floors * 0.84) && w >= 5) insetX = 2;
+    }
+    const rw = w - insetX * 2;
+    const rd = d - insetY * 2;
+    const perim = rw <= 1 || rd <= 1 ? rw * rd : 2 * (rw + rd) - 4;
+    const interior = z === 0 || z === floors - 1 ? Math.max(0, rw * rd - perim) : rw >= 3 && rd >= 3 ? 1 : 0;
+    count += perim + interior;
+    val += perim * mat.value + interior * (floors >= 11 ? MATERIALS.steel.value : mat.value);
+  }
+  count += spireSteps;
+  val += spireSteps * MATERIALS.steel.value;
+  return { count, val };
+}
+
+export function generateCity(seed, presetId = 'metropolis') {
+  nextBlockId = 1;
+  nextBuildingId = 1;
+  const rand = mulberry32(seed);
+
+  const buildings = new Map();
+  const buildingList = [];
+  const roads = [];
+  const parks = [];
+  const cars = [];
+  const river = { enabled: false, axis: 'y', pos: 11, width: 5.2 };
+
+  // Spread-out 5x5 grand avenue grid across [-38, +38] with generous 3.4-wide avenues & open plazas!
+  const aveX = [-25, -13, -1, 11, 23];
+  const aveY = [-25, -13, -1, 11, 23];
+
+  if (presetId === 'riverfront') {
+    river.enabled = true;
+    river.axis = rand() > 0.5 ? 'x' : 'y';
+    river.pos = 11;
+    river.width = 5.2;
+  } else if (presetId === 'megablocks') {
+    river.enabled = true;
+    river.axis = 'y';
+    river.pos = 23;
+    river.width = 5.4;
+  }
+
+  for (const rx of aveX) {
+    if (river.enabled && river.axis === 'x' && Math.abs(rx - river.pos) < 3.4) continue;
+    roads.push({ axis: 'x', pos: rx, width: 3.2 });
+  }
+  for (const ry of aveY) {
+    if (river.enabled && river.axis === 'y' && Math.abs(ry - river.pos) < 3.4) continue;
+    roads.push({ axis: 'y', pos: ry, width: 3.2 });
+  }
+
+  function isClearCell(x, y) {
+    if (x < -WORLD_HALF + 1.5 || x > WORLD_HALF - 1.5 || y < -WORLD_HALF + 1.5 || y > WORLD_HALF - 1.5) {
+      return false;
+    }
+    for (const r of roads) {
+      const coord = r.axis === 'x' ? x : y;
+      if (Math.abs(coord - r.pos) < r.width * 0.5 + 0.8) return false;
+    }
+    if (river.enabled) {
+      const coord = river.axis === 'x' ? x : y;
+      if (Math.abs(coord - river.pos) < river.width * 0.5 + 0.9) return false;
+    }
+    return true;
+  }
+
+  let totalBlocks = 0;
+  let totalValue = 0;
+
+  function registerProxyBuilding(name, blueprint, tiers, estCount, estVal) {
+    const id = nextBuildingId++;
+    const bounds = computeBounds(tiers);
+    const bldg = {
+      id,
+      name,
+      blueprint,
+      tiers,
+      bounds,
+      fractured: false,
+      blocks: [], // Empty until first hit/explosion! (Lazy-fracture!)
+      initialCount: estCount,
+      estimatedValue: estVal,
+      swayX: 0,
+      swayY: 0,
+      swayVelX: 0,
+      swayVelY: 0,
+      dirty: false,
+      lastImpact: null,
+    };
+    buildings.set(id, bldg);
+    buildingList.push(bldg);
+    totalBlocks += estCount;
+    totalValue += estVal;
+  }
+
+  // Build crisp proxy tiers for a tower (1-4 boxes matching its exact voxel silhouette!)
+  function addTower(x0, y0, w, d, floors, material, style, setback = true) {
+    const swayPhase = rand() * Math.PI * 2;
+    const spireSteps = floors >= 10 && rand() > 0.25 ? (floors >= 16 ? 3 : 2) : 0;
+
+    // Group consecutive floors with identical (insetX, insetY) into sleek proxy tiers!
+    const tiers = [];
+    let curStart = 0;
+    let curIx = 0, curIy = 0;
+    const getInset = (z) => {
+      let ix = 0, iy = 0;
+      if (setback && floors >= 9) {
+        if (z >= Math.floor(floors * 0.56) && w >= 4) ix = 1;
+        if (z >= Math.floor(floors * 0.7) && d >= 4) iy = 1;
+        if (z >= Math.floor(floors * 0.84) && w >= 5) ix = 2;
+      }
+      return [ix, iy];
+    };
+
+    for (let z = 0; z <= floors; z++) {
+      const [ix, iy] = z < floors ? getInset(z) : [-1, -1];
+      if (z > 0 && (ix !== curIx || iy !== curIy || z === floors)) {
+        tiers.push({
+          x0: x0 + curIx - 0.5,
+          x1: x0 + (w - curIx) - 0.5,
+          y0: y0 + curIy - 0.5,
+          y1: y0 + (d - curIy) - 0.5,
+          z0: curStart * 0.94,
+          z1: z * 0.94,
+          floors: z - curStart,
+          isLobbyBase: curStart === 0 && floors >= 6,
+          material,
+          style,
+        });
+        curStart = z;
+        curIx = ix;
+        curIy = iy;
+      }
+    }
+
+    if (spireSteps > 0) {
+      const cx = x0 + Math.floor(w * 0.5);
+      const cy = y0 + Math.floor(d * 0.5);
+      for (let s = 0; s < spireSteps; s++) {
+        const hs = (s === 0 ? 0.68 : s === 1 ? 0.34 : 0.18) * 0.5;
+        const h = s === 0 ? 0.78 : 1.08;
+        const z0 = (floors + s) * 0.94;
+        tiers.push({
+          x0: cx - hs,
+          x1: cx + hs,
+          y0: cy - hs,
+          y1: cy + hs,
+          z0,
+          z1: z0 + h,
+          floors: 1,
+          material: 'steel',
+          style: s === 0 ? 'solid' : 'spire',
+        });
+      }
+    }
+
+    const { count, val } = estimateTowerStats(w, d, floors, material, setback, spireSteps);
+    registerProxyBuilding(
+      floors >= 15 ? 'Supertall' : 'Tower',
+      { kind: 'tower', x0, y0, w, d, floors, material, style, setback, swayPhase, spireSteps },
+      tiers,
+      count,
+      val
+    );
+  }
+
+  // Grand Skybridge Citadel landmark
+  function addSkybridgeLandmark(minX, minY, pw, pd) {
+    const h1 = 17 + Math.floor(rand() * 5);
+    const swayPhase = rand() * Math.PI * 2;
+    const t1x = minX;
+    const t2x = minX + pw - 2;
+    const ty = minY + Math.floor((pd - 3) * 0.5);
+    const td = Math.min(3, pd);
+    const bridges = [Math.floor(h1 * 0.45), Math.floor(h1 * 0.74)];
+
+    const tiers = [
+      { x0: t1x - 0.5, x1: t1x + 1.5, y0: ty - 0.5, y1: ty + td - 0.5, z0: 0, z1: h1 * 0.94, floors: h1, isLobbyBase: true, material: 'glass', style: 'windows' },
+      { x0: t2x - 0.5, x1: t2x + 1.5, y0: ty - 0.5, y1: ty + td - 0.5, z0: 0, z1: h1 * 0.94, floors: h1, isLobbyBase: true, material: 'glass', style: 'windows' },
+    ];
+    for (const bz of bridges) {
+      tiers.push({
+        x0: t1x + 1.5,
+        x1: t2x - 0.5,
+        y0: ty - 0.5,
+        y1: ty + Math.min(2, td) - 0.5,
+        z0: bz * 0.94,
+        z1: (bz + 1) * 0.94,
+        floors: 1,
+        material: 'glass',
+        style: 'windows',
+      });
+    }
+
+    const span = Math.max(0, t2x - (t1x + 2));
+    const estCount = 2 * 2 * td * h1 + bridges.length * span * Math.min(2, td);
+    const estVal = estCount * MATERIALS.glass.value;
+    registerProxyBuilding(
+      'Skybridge Citadel',
+      { kind: 'skybridge', t1x, t2x, ty, td, h1, bridges, swayPhase },
+      tiers,
+      estCount,
+      estVal
+    );
+  }
+
+  // Grand multi-pier river bridges
+  if (river.enabled) {
+    for (const r of roads) {
+      if (r.axis === river.axis) continue;
+      const spanHalf = Math.ceil(river.width * 0.5) + 1;
+      const tiers = [];
+      for (const pierI of [-spanHalf, 0, spanHalf]) {
+        const px = river.axis === 'x' ? river.pos + pierI : r.pos;
+        const py = river.axis === 'x' ? r.pos : river.pos + pierI;
+        tiers.push({
+          x0: px - (river.axis === 'x' ? 0.45 : 0.95),
+          x1: px + (river.axis === 'x' ? 0.45 : 0.95),
+          y0: py - (river.axis === 'x' ? 0.95 : 0.45),
+          y1: py + (river.axis === 'x' ? 0.95 : 0.45),
+          z0: 0,
+          z1: 0.94,
+          floors: 1,
+          material: 'steel',
+          style: 'solid',
+        });
+      }
+      // Deck slab
+      const dx0 = river.axis === 'x' ? river.pos - spanHalf - 0.5 : r.pos - 1.0;
+      const dx1 = river.axis === 'x' ? river.pos + spanHalf + 0.5 : r.pos + 1.0;
+      const dy0 = river.axis === 'x' ? r.pos - 1.0 : river.pos - spanHalf - 0.5;
+      const dy1 = river.axis === 'x' ? r.pos + 1.0 : river.pos + spanHalf + 0.5;
+      tiers.push({ x0: dx0, x1: dx1, y0: dy0, y1: dy1, z0: 0.94, z1: 1.3, floors: 1, material: 'bridge', style: 'deck' });
+
+      const estCount = (spanHalf * 2 + 1) * 2 + 6;
+      registerProxyBuilding(
+        'Bridge',
+        { kind: 'bridge', riverAxis: river.axis, riverPos: river.pos, roadPos: r.pos, spanHalf },
+        tiers,
+        estCount,
+        estCount * MATERIALS.bridge.value
+      );
+    }
+  }
+
+  // Spread out parcels with wider sidewalks & setbacks between buildings!
+  const xBounds = [-WORLD_HALF + 2, ...aveX, WORLD_HALF - 2];
+  const yBounds = [-WORLD_HALF + 2, ...aveY, WORLD_HALF - 2];
   let landmarkBuilt = false;
 
   for (let xi = 0; xi < xBounds.length - 1; xi++) {
     for (let yi = 0; yi < yBounds.length - 1; yi++) {
-      const minX = Math.ceil(xBounds[xi] + (xi === 0 ? 0 : 1.7));
-      const maxX = Math.floor(xBounds[xi + 1] - (xi === xBounds.length - 2 ? 0 : 1.7));
-      const minY = Math.ceil(yBounds[yi] + (yi === 0 ? 0 : 1.7));
-      const maxY = Math.floor(yBounds[yi + 1] - (yi === yBounds.length - 2 ? 0 : 1.7));
+      // Generous +2.6 setback from road centerlines gives every building crisp plaza breathing room!
+      const minX = Math.ceil(xBounds[xi] + (xi === 0 ? 0.5 : 2.6));
+      const maxX = Math.floor(xBounds[xi + 1] - (xi === xBounds.length - 2 ? 0.5 : 2.6));
+      const minY = Math.ceil(yBounds[yi] + (yi === 0 ? 0.5 : 2.6));
+      const maxY = Math.floor(yBounds[yi + 1] - (yi === yBounds.length - 2 ? 0.5 : 2.6));
 
       const pw = maxX - minX + 1;
       const pd = maxY - minY + 1;
@@ -426,76 +669,32 @@ export function generateCity(seed, presetId = 'metropolis') {
       const centerY = (minY + maxY) * 0.5;
       const distCenter = Math.hypot(centerX, centerY);
 
-      // 3 Scenic Minimalist Urban Parks with trees & obelisk monuments
+      // 4 Scenic Minimalist Urban Parks spread across the megalopolis for clean negative space!
       if (
-        (xi === 3 && yi === 4) ||
-        (xi === 1 && yi === 2) ||
-        (presetId !== 'citadel' && xi === 5 && yi === 1)
+        (xi === 2 && yi === 3) ||
+        (xi === 1 && yi === 1) ||
+        (xi === 4 && yi === 2) ||
+        (presetId !== 'citadel' && xi === 3 && yi === 0)
       ) {
-        parks.push({ minX: minX - 0.5, maxX: maxX + 0.5, minY: minY - 0.5, maxY: maxY + 0.5 });
+        parks.push({ minX: minX - 0.6, maxX: maxX + 0.6, minY: minY - 0.6, maxY: maxY + 0.6 });
         const obX = Math.round(centerX);
         const obY = Math.round(centerY);
-        const obId = nextBuildingId++;
-        const obBlocks = [];
+        const obTiers = [];
         for (let z = 0; z < 5; z++) {
-          obBlocks.push(
-            makeBlock({
-              buildingId: obId,
-              gx: obX,
-              gy: obY,
-              gz: z,
-              x: obX,
-              y: obY,
-              z: z * 0.88,
-              w: 0.78 - z * 0.11,
-              d: 0.78 - z * 0.11,
-              h: 0.88,
-              material: 'concrete',
-              style: 'solid',
-            })
-          );
+          const hs = (0.78 - z * 0.11) * 0.5;
+          obTiers.push({ x0: obX - hs, x1: obX + hs, y0: obY - hs, y1: obY + hs, z0: z * 0.88, z1: (z + 1) * 0.88, floors: 1, material: 'concrete', style: 'solid' });
         }
-        registerBuilding(obId, obBlocks, 'Monument');
+        registerProxyBuilding('Monument', { kind: 'monument', obX, obY }, obTiers, 5, 5 * MATERIALS.concrete.value);
 
-        for (let x = minX; x <= maxX; x++) {
-          for (let y = minY; y <= maxY; y++) {
+        for (let x = minX; x <= maxX; x += 2) {
+          for (let y = minY; y <= maxY; y += 2) {
             if (Math.abs(x - obX) <= 1 && Math.abs(y - obY) <= 1) continue;
-            if ((x + y) % 2 === 0 && rand() > 0.42) {
-              const tId = nextBuildingId++;
-              registerBuilding(
-                tId,
-                [
-                  makeBlock({
-                    buildingId: tId,
-                    gx: x,
-                    gy: y,
-                    gz: 0,
-                    x,
-                    y,
-                    z: 0,
-                    w: 0.24,
-                    d: 0.24,
-                    h: 0.58,
-                    material: 'plaster',
-                    style: 'solid',
-                  }),
-                  makeBlock({
-                    buildingId: tId,
-                    gx: x,
-                    gy: y,
-                    gz: 1,
-                    x,
-                    y,
-                    z: 0.58,
-                    w: 0.84,
-                    d: 0.84,
-                    h: 0.84,
-                    material: 'foliage',
-                    style: 'tree',
-                  }),
-                ],
-                'Tree'
-              );
+            if (rand() > 0.35) {
+              const tTiers = [
+                { x0: x - 0.12, x1: x + 0.12, y0: y - 0.12, y1: y + 0.12, z0: 0, z1: 0.58, floors: 1, material: 'plaster', style: 'solid' },
+                { x0: x - 0.42, x1: x + 0.42, y0: y - 0.42, y1: y + 0.42, z0: 0.58, z1: 1.42, floors: 1, material: 'foliage', style: 'tree' },
+              ];
+              registerProxyBuilding('Tree', { kind: 'tree', x, y }, tTiers, 2, 380000);
             }
           }
         }
@@ -503,57 +702,59 @@ export function generateCity(seed, presetId = 'metropolis') {
       }
 
       // Landmark Skybridge Citadel in downtown heart
-      if (!landmarkBuilt && xi === 3 && yi === 3 && pw >= 6 && pd >= 5) {
+      if (!landmarkBuilt && xi === 2 && yi === 2 && pw >= 6 && pd >= 5) {
         landmarkBuilt = true;
-        buildSkybridgeLandmark(minX, minY, pw, pd);
+        addSkybridgeLandmark(minX, minY, pw, pd);
         continue;
       }
 
-      // Massive Architectural Megastructures, Supertalls & Urban Districts
+      // Spread-out sculptural buildings: 1 iconic centered tower OR 2 well-spaced towers with a wide 2-tile plaza alley!
       const mats = ['concrete', 'glass', 'plaster', 'steel', 'accent'];
       const pickMat = () => mats[Math.floor(rand() * mats.length)];
-      const coreBonus = Math.max(0, 18 - distCenter * 0.42);
+      const coreBonus = Math.max(0, 17 - distCenter * 0.4);
       const roll = rand();
 
-      if (presetId === 'megablocks' || (pw >= 6 && pd >= 6 && roll < 0.48)) {
-        const bw = Math.min(pw, 4 + Math.floor(rand() * 2));
-        const bd = Math.min(pd, 4 + Math.floor(rand() * 2));
+      if (presetId === 'megablocks' || roll < 0.62) {
+        // Single bold centered architectural tower surrounded by clean open plaza!
+        const bw = Math.min(pw, 3 + Math.floor(rand() * 3)); // 3..5 wide
+        const bd = Math.min(pd, 3 + Math.floor(rand() * 3)); // 3..5 deep
         const ox = minX + Math.floor((pw - bw) * 0.5);
         const oy = minY + Math.floor((pd - bd) * 0.5);
         const floors = clampFloors(
-          Math.round(7 + coreBonus * 0.85 + rand() * 5),
+          Math.round(7 + coreBonus * 0.88 + rand() * 5),
           5,
           presetId === 'megablocks' ? 16 : 23
         );
-        const mat = distCenter < 14 ? (rand() > 0.35 ? 'glass' : 'steel') : pickMat();
-        buildTower(ox, oy, bw, bd, floors, mat, rand() > 0.45 ? 'windows' : 'vertical', true);
-      } else if (pw >= 6 && roll < 0.8) {
+        const mat = distCenter < 15 ? (rand() > 0.35 ? 'glass' : 'steel') : pickMat();
+        addTower(ox, oy, bw, bd, floors, mat, rand() > 0.45 ? 'windows' : 'vertical', true);
+      } else if (pw >= 7) {
+        // Two well-separated companion towers with a generous 2-tile plaza courtyard between them!
         const leftW = 3;
-        const rightW = Math.min(3, pw - leftW - 1);
-        const f1 = clampFloors(Math.round(6 + coreBonus * 0.72 + rand() * 5), 4, 19);
-        const f2 = clampFloors(Math.round(4 + coreBonus * 0.55 + rand() * 4), 4, 15);
-        buildTower(minX, minY, leftW, Math.min(5, pd), f1, pickMat(), rand() > 0.5 ? 'windows' : 'vertical', f1 >= 10);
+        const rightW = Math.min(3, pw - leftW - 2);
+        const f1 = clampFloors(Math.round(6 + coreBonus * 0.72 + rand() * 5), 4, 18);
+        const f2 = clampFloors(Math.round(4 + coreBonus * 0.55 + rand() * 4), 4, 14);
+        addTower(minX, minY + Math.floor((pd - Math.min(4, pd)) * 0.5), leftW, Math.min(4, pd), f1, pickMat(), rand() > 0.5 ? 'windows' : 'vertical', f1 >= 10);
         if (rightW >= 2) {
-          buildTower(minX + leftW + 1, minY + (pd >= 5 ? 1 : 0), rightW, Math.min(4, pd - 1), f2, pickMat(), 'windows', f2 >= 10);
+          addTower(minX + leftW + 2, minY + Math.floor((pd - Math.min(3, pd)) * 0.5), rightW, Math.min(3, pd), f2, pickMat(), 'windows', f2 >= 10);
         }
       } else {
-        const slabD = Math.min(3, pd);
-        const f1 = clampFloors(Math.round(5 + coreBonus * 0.62 + rand() * 5), 4, 16);
-        buildTower(minX, minY, Math.min(6, pw), slabD, f1, pickMat(), rand() > 0.5 ? 'windows' : 'solid', f1 >= 10);
-        if (pd - slabD >= 3) {
-          const f2 = clampFloors(Math.round(4 + coreBonus * 0.35 + rand() * 3), 3, 10);
-          buildTower(minX + 1, minY + slabD + 1, Math.min(4, pw - 1), pd - slabD - 1, f2, pickMat(), 'windows', false);
-        }
+        // Wide sculptural slab centered with open front courtyard
+        const bw = Math.min(5, pw);
+        const bd = Math.min(3, pd);
+        const ox = minX + Math.floor((pw - bw) * 0.5);
+        const oy = minY + Math.floor((pd - bd) * 0.5);
+        const f1 = clampFloors(Math.round(5 + coreBonus * 0.65 + rand() * 5), 4, 15);
+        addTower(ox, oy, bw, bd, f1, pickMat(), rand() > 0.5 ? 'windows' : 'solid', f1 >= 10);
       }
     }
   }
 
-  // Minimalist moving traffic across the 12 grand avenues
+  // Minimalist moving traffic along the spacious avenues
   for (const r of roads) {
     const carCount = 4 + Math.floor(rand() * 2);
     for (let i = 0; i < carCount; i++) {
       const dir = i % 2 === 0 ? 1 : -1;
-      const laneOffset = dir * 0.5;
+      const laneOffset = dir * 0.68;
       const along = -WORLD_HALF + 2 + rand() * (WORLD_HALF * 2 - 4);
       cars.push({
         axis: r.axis,
@@ -566,29 +767,19 @@ export function generateCity(seed, presetId = 'metropolis') {
         vx: 0,
         vy: 0,
         vz: 0,
-        speed: 1.9 + rand() * 1.4,
+        speed: 2.0 + rand() * 1.4,
         alive: true,
         launched: false,
-        rx: 0,
-        ry: 0,
-        rz: 0,
-        vrx: 0,
-        vry: 0,
-        vrz: 0,
         tone: rand() > 0.84 ? 'accent' : 'mono',
       });
     }
   }
 
-  let totalBlocks = blocks.length;
-  let totalValue = 0;
-  for (const b of blocks) totalValue += b.value;
-
   return {
     seed,
     presetId,
-    blocks,
     buildings,
+    buildingList,
     roads,
     parks,
     river,
