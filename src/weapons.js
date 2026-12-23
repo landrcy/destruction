@@ -322,38 +322,38 @@ export class WeaponSystem {
           delay,
           maxDist: len + 6,
           traveled: 0,
-          radius: 2.0,
-          power: 98,
+          radius: 1.85,
+          power: 84,
           trail: [],
         });
       }
       if (this.audio) this.audio.playRocket();
     } else if (id === 'wrecking') {
       if (!vec.customDrag) {
-        const speed = 32;
+        const speed = 30;
         this.rams.push({
           x: vec.ox + vec.nx * 8,
           y: vec.oy + vec.ny * 8,
-          z: Math.max(1.5, vec.tz + 1.0),
+          z: Math.max(1.2, vec.tz),
           vx: vec.nx * speed,
           vy: vec.ny * speed,
-          vz: 1.2,
-          r: 1.1,
-          energy: 20,
+          vz: 1.0,
+          r: 0.98,
+          energy: 18,
           age: 0,
           trail: [],
         });
       } else {
-        const speed = clamp(vec.dist * 3.6, 17, 38);
+        const speed = clamp(vec.dist * 3.4, 16, 36);
         this.rams.push({
           x: start.x - vec.nx * 2.2,
           y: start.y - vec.ny * 2.2,
-          z: Math.max(1.6, start.z + 1.0),
+          z: Math.max(1.2, start.z),
           vx: vec.nx * speed,
           vy: vec.ny * speed,
-          vz: 2.0,
-          r: 1.1,
-          energy: 22,
+          vz: 1.8,
+          r: 0.98,
+          energy: 20,
           age: 0,
           trail: [],
         });
@@ -387,14 +387,14 @@ export class WeaponSystem {
   }
 
   _fireRailgun(vec) {
-    // Realistic kinetic rail slug: loses penetration energy as it punches through thick concrete & steel!
+    // Realistic kinetic rail slug: punches a crisp localized hole right at your aimed elevation!
     const beamLen = 46;
     const x0 = vec.ox;
     const y0 = vec.oy;
     const z0 = Math.max(0.55, vec.tz);
 
-    const affected = new Set();
-    const pierceRadius = 1.45;
+    const affected = new Map(); // bId -> first hit point
+    const pierceRadius = 1.22;
     const candidates = [];
 
     for (const b of this.world.city.blocks) {
@@ -410,51 +410,52 @@ export class WeaponSystem {
       const cx = x0 + vec.nx * proj;
       const cy = y0 + vec.ny * proj;
       const dist3D = Math.hypot(bx - cx, by - cy, bz - z0);
-      if (dist3D <= pierceRadius * 1.45) {
+      if (dist3D <= pierceRadius * 1.4) {
         candidates.push({ b, proj, dist3D, cx, cy });
       }
     }
 
-    // Process blocks strictly in order of penetration along the beam!
     candidates.sort((a, b) => a.proj - b.proj);
 
-    let kineticEnergy = 700; // Shatters glass & deeply cracks concrete; 2 shots sever reinforced bases
+    let kineticEnergy = 580; // Punches glass & cracks concrete; takes 2-3 shots to sever a wide building
     let endProj = beamLen;
 
     for (const c of candidates) {
       if (kineticEnergy <= 20) break;
       const b = c.b;
-      const falloff = clamp(1 - c.dist3D / (pierceRadius * 1.5), 0.2, 1);
-      const rawDmg = Math.min(200, kineticEnergy * 0.5) * falloff;
-      const resist = b.material === 'steel' ? 1.45 : b.material === 'glass' ? 0.5 : 1.0;
+      const falloff = clamp(1 - c.dist3D / (pierceRadius * 1.45), 0.2, 1);
+      const rawDmg = Math.min(195, kineticEnergy * 0.48) * falloff;
+      const resist = b.material === 'steel' ? 1.5 : b.material === 'glass' ? 0.5 : 1.05;
 
       b.hp -= rawDmg;
       b.scorch = clamp(b.scorch + 0.45 * falloff, 0, 1);
-      affected.add(b.buildingId);
+      if (!affected.has(b.buildingId)) {
+        affected.set(b.buildingId, { x: c.cx, y: c.cy, z: z0 });
+      }
 
-      // Slug loses energy proportional to structural resistance encountered
-      kineticEnergy -= Math.min(b.maxHp * 0.45, rawDmg) * resist * 0.52;
+      kineticEnergy -= Math.min(b.maxHp * 0.45, rawDmg) * resist * 0.58;
 
       if (b.hp <= 0) {
         this.world.destroyBlock(
           b,
-          vec.nx * 14 + (b.x - c.cx) * 3.2,
-          vec.ny * 14 + (b.y - c.cy) * 3.2,
-          1.8 + (Math.random() - 0.5) * 2.2,
+          vec.nx * 14 + (b.x - c.cx) * 3.0,
+          vec.ny * 14 + (b.y - c.cy) * 3.0,
+          1.6 + (Math.random() - 0.5) * 2.0,
           true
         );
       }
 
       if (kineticEnergy <= 20) {
-        endProj = c.proj + 1.2;
+        endProj = c.proj + 1.1;
       }
     }
 
-    for (const bId of affected) {
+    for (const [bId, imp] of affected.entries()) {
       const bldg = this.world.city.buildings.get(bId);
       if (bldg) {
-        bldg.swayVelX += vec.nx * 1.15;
-        bldg.swayVelY += vec.ny * 1.15;
+        bldg.swayVelX += vec.nx * 0.9;
+        bldg.swayVelY += vec.ny * 0.9;
+        bldg.lastImpact = imp;
         bldg.dirty = true;
       }
     }
@@ -477,15 +478,15 @@ export class WeaponSystem {
         y: y0 + vec.ny * s,
         z: z0,
         r: 0.2,
-        maxR: 2.2,
+        maxR: 2.0,
         speed: 17,
-        alpha: 0.8,
+        alpha: 0.78,
         color: 'vermilion',
-        width: 1.4,
+        width: 1.35,
       });
     }
 
-    this.camera.addShake(7.5);
+    this.camera.addShake(6.5);
     if (this.audio) this.audio.playRailgun();
   }
 
@@ -512,12 +513,12 @@ export class WeaponSystem {
       delay: 0,
       maxDist: len + 4,
       traveled: 0,
-      radius: 1.35,
-      power: 68,
+      radius: 1.2,
+      power: 55,
       trail: [],
     });
 
-    this.camera.addShake(1.1);
+    this.camera.addShake(1.0);
     if (this.audio) this.audio.playCannon();
   }
 
@@ -539,8 +540,8 @@ export class WeaponSystem {
         sx: hit.x + offsetX,
         sy: hit.y + offsetY,
         sz: startZ,
-        radius: 2.85,
-        power: 225,
+        radius: 2.6,
+        power: 215,
       });
       if (this.audio) this.audio.playBeep(480);
     } else if (id === 'c4') {
@@ -591,8 +592,8 @@ export class WeaponSystem {
         sx: hit.x,
         sy: hit.y,
         sz: hit.z + 36,
-        radius: 12.8,
-        power: 680,
+        radius: 12.2,
+        power: 640,
       });
       if (this.audio) this.audio.playBeep(320);
     }
@@ -617,24 +618,29 @@ export class WeaponSystem {
 
   _sliceLaser(lx, ly, lz, dt) {
     const affectedBuildings = new Set();
-    const cutRadius = 1.45;
+    const cutRadius = 1.25;
 
+    // Slice cleanly from the aimed impact elevation lz upwards (never secretly deleting floor 0 when aiming high!)
     for (const b of this.world.city.blocks) {
       if (!b.alive) continue;
-      const d2 = Math.hypot(b.x + (b.sagX || 0) - lx, b.y + (b.sagY || 0) - ly);
+      const bx = b.x + (b.sagX || 0);
+      const by = b.y + (b.sagY || 0);
+      const bz = b.z + (b.sagZ || 0);
+      const d2 = Math.hypot(bx - lx, by - ly);
       if (d2 > cutRadius) continue;
+      if (bz + b.h < lz - 0.8) continue;
 
       const factor = clamp(1 - d2 / cutRadius, 0.28, 1);
-      b.hp -= 440 * factor * dt;
-      b.scorch = clamp(b.scorch + dt * 3.8, 0, 1);
+      b.hp -= 340 * factor * dt;
+      b.scorch = clamp(b.scorch + dt * 3.5, 0, 1);
       b.burn = Math.max(b.burn, 2.5);
 
       if (b.hp <= 0) {
         this.world.destroyBlock(
           b,
-          (b.x - lx) * 3.5 + (Math.random() - 0.5) * 1.6,
-          (b.y - ly) * 3.5 + (Math.random() - 0.5) * 1.6,
-          1.6,
+          (bx - lx) * 3.2 + (Math.random() - 0.5) * 1.5,
+          (by - ly) * 3.2 + (Math.random() - 0.5) * 1.5,
+          1.5,
           true
         );
         affectedBuildings.add(b.buildingId);
@@ -643,7 +649,10 @@ export class WeaponSystem {
 
     for (const bId of affectedBuildings) {
       const bldg = this.world.city.buildings.get(bId);
-      if (bldg) bldg.dirty = true;
+      if (bldg) {
+        bldg.lastImpact = { x: lx, y: ly, z: lz };
+        bldg.dirty = true;
+      }
     }
 
     if (Math.random() < 0.7) {
@@ -847,8 +856,8 @@ export class WeaponSystem {
           const by = b.y + (b.sagY || 0);
           const bz = b.z + (b.sagZ || 0) + b.h * 0.5;
           const dist = Math.hypot(bx - r.x, by - r.y, bz - r.z);
-          if (dist < r.r + 0.8) {
-            const impactDmg = speed * 9.5;
+          if (dist < r.r + 0.75) {
+            const impactDmg = speed * 7.2;
             b.hp -= impactDmg;
             b.scorch = clamp(b.scorch + 0.2, 0, 1);
             affected.add(b.buildingId);
@@ -860,22 +869,24 @@ export class WeaponSystem {
                 Math.max(1.2, r.vz * 0.3 + 2.2),
                 false
               );
-              const drag = b.material === 'steel' ? 0.86 : b.material === 'glass' ? 0.97 : 0.91;
+              const drag = b.material === 'steel' ? 0.84 : b.material === 'glass' ? 0.96 : 0.89;
               r.vx *= drag;
               r.vy *= drag;
-              r.energy -= b.material === 'steel' ? 1.8 : 0.7;
+              r.energy -= b.material === 'steel' ? 2.2 : 0.85;
             } else {
-              // Bounced/deflected off heavy steel/concrete block!
               r.vx *= -0.35;
               r.vy *= -0.35;
-              r.energy -= 3.5;
+              r.energy -= 3.8;
             }
           }
         }
         if (affected.size > 0) {
           for (const bId of affected) {
             const bldg = this.world.city.buildings.get(bId);
-            if (bldg) bldg.dirty = true;
+            if (bldg) {
+              bldg.lastImpact = { x: r.x, y: r.y, z: r.z };
+              bldg.dirty = true;
+            }
           }
           this.camera.addShake(3.0);
           if (this.audio) this.audio.playImpact(0.95);

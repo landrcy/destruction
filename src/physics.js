@@ -36,10 +36,25 @@ export class DestructionWorld {
 
     for (const bldg of this.city.buildings.values()) {
       const floorCounts = new Map();
+      const floorStrength = new Map();
+      const floorMass = new Map();
+      let maxGz = 0;
       for (const b of bldg.blocks) {
         floorCounts.set(b.gz, (floorCounts.get(b.gz) || 0) + 1);
+        floorStrength.set(b.gz, (floorStrength.get(b.gz) || 0) + b.loadCap);
+        floorMass.set(b.gz, (floorMass.get(b.gz) || 0) + b.mass);
+        if (b.gz > maxGz) maxGz = b.gz;
+      }
+      const aboveMassMap = new Map();
+      let runningMass = 0;
+      for (let gz = maxGz; gz >= 0; gz--) {
+        aboveMassMap.set(gz, runningMass);
+        runningMass += floorMass.get(gz) || 0;
       }
       bldg.initialFloorCounts = floorCounts;
+      bldg.initialFloorStrength = floorStrength;
+      bldg.initialAboveMass = aboveMassMap;
+      bldg.lastImpact = null;
     }
 
     this.history = [];
@@ -377,7 +392,10 @@ export class DestructionWorld {
 
     for (const bId of affectedBuildings) {
       const bldg = this.city.buildings.get(bId);
-      if (bldg) bldg.dirty = true;
+      if (bldg) {
+        bldg.lastImpact = { x: ex, y: ey, z: ez };
+        bldg.dirty = true;
+      }
     }
 
     if (this.audio && !opts.silent) {
@@ -598,7 +616,7 @@ export class DestructionWorld {
       }
     }
 
-    // Unsupported blocks enter PROGRESSIVE UPWARD COLLAPSE (sinking together, shattering bottom-up!)
+    // Unsupported blocks enter PROGRESSIVE COLLAPSE radiating from the exact impact point!
     const detached = alive.filter((b) => !cantDist.has(b.id));
     if (detached.length > 0) {
       let dCx = 0, dCy = 0, minGz = Infinity;
@@ -636,20 +654,24 @@ export class DestructionWorld {
         this.audio.playCollapse(clamp(detached.length / 26, 0.4, 1.5));
       }
 
+      const imp = bldg.lastImpact || { x: dCx, y: dCy, z: minGz * 0.94 };
       for (const b of detached) {
         const floorDelta = Math.max(0, b.gz - minGz);
+        const distImp = Math.hypot(b.x - imp.x, b.y - imp.y, b.z - imp.z);
         b.collapsing = true;
-        // Stagger fracture wave UPWARDS floor by floor (~0.125s per story!)
-        b.collapseTimer = 0.04 + floorDelta * 0.125 + Math.random() * 0.035;
+        // Fracture wave radiates cleanly from the exact impact point & climbs floor-by-floor!
+        b.collapseTimer = 0.04 + Math.min(1.6, distImp * 0.075 + floorDelta * 0.09) + Math.random() * 0.03;
         b.collapseTipX = tipX;
         b.collapseTipY = tipY;
-        b.sagVz = -1.2;
-        // Subtle stress cracking appears as it starts to sink
-        b.hp = Math.min(b.hp, b.maxHp * 0.62);
+        b.sagVz = -1.1;
+        b.hp = Math.min(b.hp, b.maxHp * 0.65);
       }
     }
 
-    // Step 2: Realistic Floor Load-Bearing Check on remaining grounded floors
+    // Step 2: Self-Calibrated Floor Load-Bearing Check!
+    // Every floor was engineered with ~2.35x safety factor for its initial upper weight.
+    // An intact lower floor NEVER collapses when you shoot the upper/middle floors —
+    // ONLY a floor that has ACTUALLY lost significant structural strength (~55-60%+) buckles!
     const remaining = alive.filter((b) => b.alive && !b.collapsing);
     if (remaining.length < 3) return;
 
@@ -671,12 +693,16 @@ export class DestructionWorld {
       if (!floorBlocks || floorBlocks.length === 0) continue;
 
       if (aboveBlockCount >= 4) {
-        let floorCap = 0;
+        const initCount = (bldg.initialFloorCounts && bldg.initialFloorCounts.get(gz)) || floorBlocks.length;
+        const initStrength = (bldg.initialFloorStrength && bldg.initialFloorStrength.get(gz)) || 1;
+        const initAbove = (bldg.initialAboveMass && bldg.initialAboveMass.get(gz)) || aboveMass;
+
+        let curStrength = 0;
         let fx = 0, fy = 0;
         let groundedCols = 0;
         for (const b of floorBlocks) {
-          const healthRatio = clamp(b.hp / b.maxHp, 0.25, 1);
-          floorCap += b.loadCap * healthRatio;
+          const healthFactor = 0.3 + 0.7 * clamp(b.hp / b.maxHp, 0, 1);
+          curStrength += b.loadCap * healthFactor;
           fx += b.x;
           fy += b.y;
           if (cantDist.get(b.id) === 0) groundedCols++;
@@ -684,23 +710,31 @@ export class DestructionWorld {
         fx /= floorBlocks.length;
         fy /= floorBlocks.length;
 
-        const initCount = (bldg.initialFloorCounts && bldg.initialFloorCounts.get(gz)) || floorBlocks.length;
         const intactRatio = floorBlocks.length / Math.max(1, initCount);
+        const strengthRatio = curStrength / Math.max(1, initStrength);
+
+        // Floor was engineered to hold 2.35x its original upper weight:
+        // it only fails when its remaining strength drops below the actual mass still above it!
+        const engineeredCap = Math.max(initStrength, initAbove * 2.35);
+        const effectiveCap = engineeredCap * strengthRatio;
 
         const upperCx = aboveMx / aboveMass;
         const upperCy = aboveMy / aboveMass;
         const overhang = Math.hypot(upperCx - fx, upperCy - fy);
 
-        // Accurate structural margin: building stays standing until ~60%+ of lower columns fail or mass truly overwhelms load capacity!
-        const overloaded = aboveMass > floorCap * 0.76;
-        const baseUndermined = initCount >= 5 && intactRatio < 0.38 && aboveBlockCount >= initCount * 1.4;
-        const cantileversTooFar = overhang > 0.92 && aboveBlockCount >= 6;
+        const floorActuallyDamaged = intactRatio < 0.86 || strengthRatio < 0.72;
+        const overloaded = floorActuallyDamaged && aboveMass > effectiveCap;
+        const severelyUndermined = initCount >= 4 && intactRatio < 0.36 && aboveBlockCount >= initCount * 1.4;
+        const cantileversTooFar = floorActuallyDamaged && overhang > 1.05 && aboveBlockCount >= 6;
         const zeroColumns = groundedCols === 0;
 
-        if (overloaded || baseUndermined || cantileversTooFar || zeroColumns) {
+        if (overloaded || severelyUndermined || cantileversTooFar || zeroColumns) {
+          const imp = bldg.lastImpact || { x: fx, y: fy, z: gz * 0.94 };
           for (const b of floorBlocks) {
             if (b.buckling <= 0) {
-              b.buckling = 0.16 + Math.random() * 0.22;
+              // Buckle outward from the exact impact point on this floor!
+              const dImp = Math.hypot(b.x - imp.x, b.y - imp.y);
+              b.buckling = 0.14 + Math.min(0.32, dImp * 0.06) + Math.random() * 0.08;
               b.hp = Math.min(b.hp, b.maxHp * 0.32);
             }
           }
@@ -865,7 +899,7 @@ export class DestructionWorld {
         const gz = Math.floor(d.z / 0.94);
         const target = this.blockGrid.get(this._gridKey(gx, gy, gz));
         if (target && target.alive && !target.collapsing && (target.buildingId !== d.sourceBuilding || d.age > 0.25)) {
-          const impactDmg = Math.sqrt(speedSq) * 8.5;
+          const impactDmg = Math.sqrt(speedSq) * 4.5;
           target.hp -= impactDmg;
           target.scorch = clamp(target.scorch + 0.14, 0, 1);
           d.vx *= 0.45;
