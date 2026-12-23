@@ -30,12 +30,12 @@ export class IsoCamera {
     this.yaw = Math.PI * 0.25;
     this.targetYaw = Math.PI * 0.25;
 
-    // Isometric elevation angle (~35.264 deg -> clean top + 2 side facades)
+    // Isometric elevation angle (~35 deg -> clean top + 2 side facades)
     this.pitch = 0.58;
-    this.zoom = 24;
-    this.targetZoom = 24;
-    this.minZoom = 11;
-    this.maxZoom = 52;
+    this.zoom = 14.5;
+    this.targetZoom = 14.5;
+    this.minZoom = 6.5;
+    this.maxZoom = 48;
 
     this.width = 1280;
     this.height = 720;
@@ -59,7 +59,7 @@ export class IsoCamera {
     const minDim = Math.min(width, height);
     if (!this._initializedZoom) {
       this._initializedZoom = true;
-      const base = clamp(minDim / 37, 12.5, 22.5);
+      const base = clamp(minDim / 56, 8.5, 16.0);
       this.zoom = base;
       this.targetZoom = base;
     }
@@ -78,18 +78,17 @@ export class IsoCamera {
     this.targetCy = 0;
     this.targetYaw = Math.PI * 0.25;
     const minDim = Math.min(this.width, this.height);
-    this.targetZoom = clamp(minDim / 37, 12.5, 22.5);
+    this.targetZoom = clamp(minDim / 56, 8.5, 16.0);
   }
 
   panByScreenDelta(dx, dy) {
-    // Convert screen delta into ground-plane world delta
     const scale = this.zoom;
     const drx = -dx / scale;
     const dry = -dy / (scale * this.sinP);
     const dwx = drx * this.cosY + dry * this.sinY;
     const dwy = -drx * this.sinY + dry * this.cosY;
-    this.targetCx = clamp(this.targetCx + dwx, -20, 20);
-    this.targetCy = clamp(this.targetCy + dwy, -20, 20);
+    this.targetCx = clamp(this.targetCx + dwx, -34, 34);
+    this.targetCy = clamp(this.targetCy + dwy, -34, 34);
     this.cx = this.targetCx;
     this.cy = this.targetCy;
   }
@@ -125,7 +124,7 @@ export class IsoCamera {
     const rx = dx * this.cosY - dy * this.sinY;
     const ry = dx * this.sinY + dy * this.cosY;
     const sx = this.width * 0.5 + rx * this.zoom + this.shakeX;
-    const sy = this.height * 0.56 + ry * this.sinP * this.zoom - z * this.cosP * this.zoom + this.shakeY;
+    const sy = this.height * 0.58 + ry * this.sinP * this.zoom - z * this.cosP * this.zoom + this.shakeY;
     if (out) {
       out.x = sx;
       out.y = sy;
@@ -151,10 +150,18 @@ export class IsoCamera {
     };
   }
 
+  // Horizontal forward vector into the city from camera's viewing side (for head-on direct-fire weapons!)
+  forwardHorizontal() {
+    return {
+      x: -this.sinY,
+      y: -this.cosY,
+    };
+  }
+
   // Screen coordinates to ground plane (z = planeZ)
   screenToPlane(sx, sy, planeZ = 0) {
     const rx = (sx - this.width * 0.5 - this.shakeX) / this.zoom;
-    const ry = ((sy - this.height * 0.56 - this.shakeY) / this.zoom + planeZ * this.cosP) / this.sinP;
+    const ry = ((sy - this.height * 0.58 - this.shakeY) / this.zoom + planeZ * this.cosP) / this.sinP;
     const wx = this.cx + rx * this.cosY + ry * this.sinY;
     const wy = this.cy - rx * this.sinY + ry * this.cosY;
     return { x: wx, y: wy, z: planeZ };
@@ -163,11 +170,10 @@ export class IsoCamera {
   // Exact orthographic 3D raycast against all intact blocks; returns closest block hit or ground hit
   raycast(sx, sy, blocks) {
     const ground = this.screenToPlane(sx, sy, 0);
-    // Ray origin far above ground along viewDir, marching in -viewDir
     const vd = this.viewDir();
-    const ox = ground.x + vd.x * 80;
-    const oy = ground.y + vd.y * 80;
-    const oz = ground.z + vd.z * 80;
+    const ox = ground.x + vd.x * 110;
+    const oy = ground.y + vd.y * 110;
+    const oz = ground.z + vd.z * 110;
     const dx = -vd.x;
     const dy = -vd.y;
     const dz = -vd.z;
@@ -250,17 +256,14 @@ export function rotatePoint3D(px, py, pz, rx, ry, rz) {
   const cy = Math.cos(ry), sy = Math.sin(ry);
   const cz = Math.cos(rz), sz = Math.sin(rz);
 
-  // Rotate around X
   const y1 = py * cx - pz * sx;
   const z1 = py * sx + pz * cx;
   const x1 = px;
 
-  // Rotate around Y
   const x2 = x1 * cy + z1 * sy;
   const z2 = -x1 * sy + z1 * cy;
   const y2 = y1;
 
-  // Rotate around Z
   const x3 = x2 * cz - y2 * sz;
   const y3 = x2 * sz + y2 * cz;
   const z3 = z2;

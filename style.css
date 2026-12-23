@@ -283,14 +283,37 @@ body {
   background: transparent;
   color: var(--ink);
   border: 1px solid transparent;
-  padding: 7px 10px 6px;
-  min-width: 74px;
+  padding: 6px 8px 5px;
+  min-width: 66px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   cursor: pointer;
   transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.rewind-badge {
+  position: fixed;
+  top: max(62px, calc(env(safe-area-inset-top) + 48px));
+  left: 50%;
+  transform: translateX(-50%);
+  display: none;
+  background: var(--accent);
+  color: #ffffff;
+  border: 1.5px solid var(--border);
+  padding: 5px 14px;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  box-shadow: var(--shadow);
+  pointer-events: none;
+  z-index: 12;
+}
+
+.rewind-badge.visible {
+  display: block;
 }
 
 .weapon-btn:hover {

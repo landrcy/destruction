@@ -11,6 +11,8 @@ export class SoundEngine {
     this.lastCollapse = 0;
     this.laserGain = null;
     this.laserOsc = null;
+    this.rewindGain = null;
+    this.rewindOsc = null;
   }
 
   unlock() {
@@ -31,7 +33,6 @@ export class SoundEngine {
       this.master.connect(comp);
       comp.connect(this.ctx.destination);
 
-      // 2-second white noise buffer
       const sr = this.ctx.sampleRate;
       this.noiseBuffer = this.ctx.createBuffer(1, sr * 2, sr);
       const data = this.noiseBuffer.getChannelData(0);
@@ -49,7 +50,10 @@ export class SoundEngine {
     if (this.master) {
       this.master.gain.value = m ? 0 : 0.52;
     }
-    if (m) this.stopLaser();
+    if (m) {
+      this.stopLaser();
+      this.stopRewind();
+    }
   }
 
   playExplosion(scale = 1.0) {
@@ -57,7 +61,6 @@ export class SoundEngine {
     const now = this.ctx.currentTime;
     const dur = Math.min(2.4, 0.55 + scale * 0.65);
 
-    // Sub-bass punch
     const osc = this.ctx.createOscillator();
     const oscGain = this.ctx.createGain();
     osc.type = 'sine';
@@ -70,7 +73,6 @@ export class SoundEngine {
     osc.start(now);
     osc.stop(now + dur * 0.8);
 
-    // Filtered crackle & low rumble noise
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
     const filter = this.ctx.createBiquadFilter();
@@ -87,6 +89,73 @@ export class SoundEngine {
     nGain.connect(this.master);
     src.start(now);
     src.stop(now + dur);
+  }
+
+  playRailgun() {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    // Supersonic electromagnetic crack
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(1400, now);
+    osc.frequency.exponentialRampToValueAtTime(65, now + 0.24);
+    g.gain.setValueAtTime(0.42, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+    osc.connect(g);
+    g.connect(this.master);
+    osc.start(now);
+    osc.stop(now + 0.28);
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const f = this.ctx.createBiquadFilter();
+    f.type = 'highpass';
+    f.frequency.setValueAtTime(850, now);
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.32, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    src.connect(f);
+    f.connect(ng);
+    ng.connect(this.master);
+    src.start(now);
+    src.stop(now + 0.2);
+  }
+
+  playCannon() {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(220 + Math.random() * 45, now);
+    osc.frequency.exponentialRampToValueAtTime(48, now + 0.085);
+    g.gain.setValueAtTime(0.24, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    osc.connect(g);
+    g.connect(this.master);
+    osc.start(now);
+    osc.stop(now + 0.1);
+  }
+
+  playRocket() {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const f = this.ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.setValueAtTime(1100, now);
+    f.frequency.exponentialRampToValueAtTime(380, now + 0.26);
+    f.Q.value = 1.6;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.18, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    src.connect(f);
+    f.connect(g);
+    g.connect(this.master);
+    src.start(now);
+    src.stop(now + 0.3);
   }
 
   playGlass() {
@@ -261,5 +330,38 @@ export class SoundEngine {
     } catch (_) {}
     this.laserOsc = null;
     this.laserGain = null;
+  }
+
+  startRewind() {
+    if (this.muted || !this.ctx || this.rewindOsc) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    const f = this.ctx.createBiquadFilter();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(240, now);
+    osc.frequency.linearRampToValueAtTime(340, now + 1.5);
+    f.type = 'lowpass';
+    f.frequency.value = 600;
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.11, now + 0.12);
+    osc.connect(f);
+    f.connect(g);
+    g.connect(this.master);
+    osc.start(now);
+    this.rewindOsc = osc;
+    this.rewindGain = g;
+  }
+
+  stopRewind() {
+    if (!this.rewindOsc || !this.ctx) return;
+    try {
+      const now = this.ctx.currentTime;
+      this.rewindGain.gain.cancelScheduledValues(now);
+      this.rewindGain.gain.linearRampToValueAtTime(0.0001, now + 0.08);
+      this.rewindOsc.stop(now + 0.1);
+    } catch (_) {}
+    this.rewindOsc = null;
+    this.rewindGain = null;
   }
 }

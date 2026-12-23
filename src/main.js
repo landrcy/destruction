@@ -1,4 +1,4 @@
-// Main App Controller — Loop, Camera Input, HUD & Procedural City Lifecycle
+// Main App Controller — Loop, Rewind Time Mode, Hold-to-Aim, Camera Input & Megacity Lifecycle
 import { IsoCamera, clamp } from './math.js';
 import { generateCity, CITY_PRESETS } from './city.js';
 import { DestructionWorld } from './physics.js';
@@ -19,6 +19,8 @@ let weapons = null;
 
 // Time scale: 1 = normal, 0.25 = slow-mo, 0 = paused
 let timeScale = 1.0;
+let rewindToggled = false;
+let rewindHeldKey = false;
 let theme = 'light';
 
 // Input state
@@ -28,7 +30,7 @@ let panLastX = 0;
 let panLastY = 0;
 let activePointers = new Map();
 let pinchStartDist = 0;
-let pinchStartZoom = 24;
+let pinchStartZoom = 14;
 
 // DOM refs
 const elPreset = document.getElementById('city-preset');
@@ -40,14 +42,19 @@ const elHint = document.getElementById('weapon-hint');
 const elC4Bar = document.getElementById('c4-actions');
 const elC4Count = document.getElementById('c4-count');
 const elTimeBtn = document.getElementById('btn-time');
+const elRewindBtn = document.getElementById('btn-rewind');
+const elRewindBadge = document.getElementById('rewind-badge');
 const elThemeBtn = document.getElementById('btn-theme');
 const elAudioBtn = document.getElementById('btn-audio');
 const elDock = document.getElementById('weapon-dock');
 
-// Minimalist line-art SVG icons for the 8 weapons
+// Crisp minimalist architectural line-art icons for all 11 weapons
 const WEAPON_ICONS = {
-  artillery: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/></svg>`,
+  railgun: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h16"/><path d="M14 8l6 4-6 4"/><path d="M6 8v8M10 9v6"/></svg>`,
+  rockets: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16l9-9 5-1-1 5-9 9-4-4z"/><path d="M9 11l4 4"/><path d="M3 21l3-3"/></svg>`,
+  autocannon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h9M3 12h13M3 16h9"/><path d="M17 8l4 4-4 4"/></svg>`,
   wrecking: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="14.5" cy="13.5" r="5.5"/><path d="M4 8l5.5 2.5M3 13l4.5 1M5 17.5l4-1"/></svg>`,
+  artillery: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/></svg>`,
   c4: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="7" width="16" height="11" rx="1.5"/><path d="M9 7V5a3 3 0 0 1 6 0v2"/><circle cx="12" cy="12.5" r="2" fill="currentColor"/></svg>`,
   laser: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v14"/><path d="M8 16l4 5 4-5"/><path d="M5 20h14"/></svg>`,
   quake: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M2 13h4l2.5-6 3.5 11 3-8 2 3h5"/></svg>`,
@@ -60,6 +67,7 @@ function loadCity(seed, presetIdx) {
   currentSeed = seed;
   presetIndex = presetIdx % CITY_PRESETS.length;
   const preset = CITY_PRESETS[presetIndex];
+  stopRewindMode();
   city = generateCity(currentSeed, preset.id);
   world = new DestructionWorld(city, audio);
   if (!weapons) {
@@ -91,7 +99,7 @@ function buildWeaponDock() {
     });
     elDock.appendChild(btn);
   }
-  selectWeapon('artillery');
+  selectWeapon('railgun');
 }
 
 function selectWeapon(id) {
@@ -105,6 +113,20 @@ function selectWeapon(id) {
   }
 }
 
+function isRewinding() {
+  return (rewindToggled || rewindHeldKey) && world && world.canRewind();
+}
+
+function stopRewindMode() {
+  rewindToggled = false;
+  rewindHeldKey = false;
+  if (world) world.rewinding = false;
+  audio.stopRewind();
+  elRewindBtn.classList.remove('accent');
+  elRewindBtn.setAttribute('aria-pressed', 'false');
+  elRewindBadge.classList.remove('visible');
+}
+
 function formatMoney(v) {
   if (v >= 1e9) return `$${(v / 1e9).toFixed(2)}B`;
   if (v >= 1e6) return `$${Math.round(v / 1e6)}M`;
@@ -115,7 +137,7 @@ function formatMoney(v) {
 let lastHudTick = 0;
 function updateHUD(force = false) {
   const now = performance.now();
-  if (!force && now - lastHudTick < 80) return;
+  if (!force && now - lastHudTick < 75) return;
   lastHudTick = now;
 
   const pct = world.getDestructionPercent();
@@ -127,6 +149,14 @@ function updateHUD(force = false) {
   elC4Bar.classList.toggle('visible', c4Count > 0);
   if (c4Count > 0) {
     elC4Count.textContent = c4Count;
+  }
+
+  const rew = isRewinding();
+  elRewindBtn.classList.toggle('accent', rew);
+  elRewindBtn.setAttribute('aria-pressed', rew ? 'true' : 'false');
+  elRewindBadge.classList.toggle('visible', rew);
+  if (rew) {
+    elRewindBadge.textContent = `◀◀ REWINDING · ${world.getHistorySeconds().toFixed(1)}s`;
   }
 }
 
@@ -141,6 +171,7 @@ function setTheme(next) {
 }
 
 function cycleTimeScale() {
+  if (rewindToggled) stopRewindMode();
   if (timeScale === 1.0) timeScale = 0.25;
   else if (timeScale === 0.25) timeScale = 0;
   else timeScale = 1.0;
@@ -161,6 +192,18 @@ document.getElementById('btn-reset').addEventListener('click', () => {
   loadCity(currentSeed, presetIndex);
 });
 
+elRewindBtn.addEventListener('click', () => {
+  audio.unlock();
+  if (rewindToggled) {
+    stopRewindMode();
+  } else if (world.canRewind()) {
+    rewindToggled = true;
+    weapons.clearTransient();
+    audio.startRewind();
+    updateHUD(true);
+  }
+});
+
 document.getElementById('btn-rot-l').addEventListener('click', () => camera.rotateStep(-1));
 document.getElementById('btn-rot-r').addEventListener('click', () => camera.rotateStep(1));
 elTimeBtn.addEventListener('click', () => cycleTimeScale());
@@ -178,6 +221,7 @@ elAudioBtn.addEventListener('click', () => {
 
 document.getElementById('btn-detonate').addEventListener('click', () => {
   audio.unlock();
+  stopRewindMode();
   weapons.detonateC4();
 });
 
@@ -199,10 +243,10 @@ canvas.addEventListener('pointerdown', (e) => {
   const pt = getCanvasCoords(e);
   activePointers.set(e.pointerId, pt);
 
-  // Two-finger pinch/pan on touchscreens
   if (activePointers.size === 2) {
-    weapons.dragStart = null;
+    weapons.aiming = false;
     weapons.laser.active = false;
+    weapons.cannon.active = false;
     audio.stopLaser();
     const pts = Array.from(activePointers.values());
     pinchStartDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
@@ -212,7 +256,6 @@ canvas.addEventListener('pointerdown', (e) => {
     return;
   }
 
-  // Right-click, middle-click, or Shift+Left-click pans camera
   if (e.button === 2 || e.button === 1 || e.shiftKey) {
     isPanning = true;
     panLastX = pt.x;
@@ -222,6 +265,7 @@ canvas.addEventListener('pointerdown', (e) => {
   }
 
   if (e.button === 0) {
+    if (rewindToggled) stopRewindMode();
     const hit = camera.raycast(pt.x, pt.y, world.city.blocks);
     weapons.onPointerMove(hit);
     weapons.onPointerDown(hit);
@@ -276,12 +320,11 @@ function handlePointerEnd(e) {
 canvas.addEventListener('pointerup', handlePointerEnd);
 canvas.addEventListener('pointercancel', handlePointerEnd);
 canvas.addEventListener('pointerleave', () => {
-  if (!weapons.dragStart && !weapons.laser.active) {
+  if (!weapons.aiming && !weapons.laser.active && !weapons.cannon.active) {
     weapons.hover = null;
   }
 });
 
-// Wheel zoom
 canvas.addEventListener(
   'wheel',
   (e) => {
@@ -298,9 +341,9 @@ window.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   keys.add(k);
 
-  if (k >= '1' && k <= '8') {
-    const idx = parseInt(k, 10) - 1;
-    if (WEAPONS[idx]) selectWeapon(WEAPONS[idx].id);
+  const weaponMatch = WEAPONS.find((w) => w.key === k);
+  if (weaponMatch) {
+    selectWeapon(weaponMatch.id);
   } else if (k === 'q') {
     camera.rotateStep(-1);
   } else if (k === 'e') {
@@ -313,6 +356,14 @@ window.addEventListener('keydown', (e) => {
     camera.resetView();
   } else if (k === 't') {
     cycleTimeScale();
+  } else if (k === 'z') {
+    if (!rewindHeldKey && world.canRewind()) {
+      audio.unlock();
+      rewindHeldKey = true;
+      weapons.clearTransient();
+      audio.startRewind();
+      updateHUD(true);
+    }
   } else if (k === ' ') {
     e.preventDefault();
     audio.unlock();
@@ -323,16 +374,23 @@ window.addEventListener('keydown', (e) => {
 });
 
 window.addEventListener('keyup', (e) => {
-  keys.delete(e.key.toLowerCase());
+  const k = e.key.toLowerCase();
+  keys.delete(k);
+  if (k === 'z' && rewindHeldKey) {
+    rewindHeldKey = false;
+    if (!rewindToggled) {
+      if (world) world.rewinding = false;
+      audio.stopRewind();
+      updateHUD(true);
+    }
+  }
 });
 
-// Resize handling
 function handleResize() {
   camera.resize(window.innerWidth, window.innerHeight);
 }
 window.addEventListener('resize', handleResize);
 
-// Init
 handleResize();
 try {
   const savedTheme = localStorage.getItem('destruction-theme');
@@ -348,22 +406,30 @@ function loop(now) {
   const rawDt = clamp((now - lastTime) / 1000, 0, 0.05);
   lastTime = now;
 
-  // Smooth WASD / Arrow panning
   let panX = 0, panY = 0;
   if (keys.has('w') || keys.has('arrowup')) panY += 1;
   if (keys.has('s') || keys.has('arrowdown')) panY -= 1;
   if (keys.has('a') || keys.has('arrowleft')) panX += 1;
   if (keys.has('d') || keys.has('arrowright')) panX -= 1;
   if (panX !== 0 || panY !== 0) {
-    camera.panByScreenDelta(panX * 420 * rawDt, panY * 420 * rawDt);
+    camera.panByScreenDelta(panX * 480 * rawDt, panY * 480 * rawDt);
   }
 
   camera.update(rawDt);
 
-  const simDt = rawDt * timeScale;
-  if (simDt > 0) {
-    weapons.update(simDt);
-    world.update(simDt, camera);
+  if (isRewinding()) {
+    world.rewinding = true;
+    const more = world.stepRewind(rawDt);
+    if (!more) {
+      stopRewindMode();
+    }
+  } else {
+    world.rewinding = false;
+    const simDt = rawDt * timeScale;
+    if (simDt > 0) {
+      weapons.update(simDt);
+      world.update(simDt, camera);
+    }
   }
 
   renderer.render(world, weapons, camera, rawDt);
