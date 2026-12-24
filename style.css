@@ -368,8 +368,10 @@ body {
   font-size: 9.5px;
   letter-spacing: 0.04em;
   color: var(--ink-muted);
+  background: var(--surface);
+  border: 1px solid var(--border-soft);
+  padding: 3px 7px;
   pointer-events: none;
-  padding-left: 2px;
 }
 
 /* Minimalist Interactive World Minimap */
@@ -407,8 +409,8 @@ body {
 
 #minimap-canvas {
   display: block;
-  width: 144px;
-  height: 144px;
+  width: 160px;
+  height: 160px;
   border: 1px solid var(--border-soft);
   cursor: pointer;
   touch-action: none;

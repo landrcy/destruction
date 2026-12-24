@@ -15,9 +15,9 @@ const MAX_HISTORY_FRAMES = 160; // 16 seconds of smooth rewind tape
 const MAT_LIST = ['concrete', 'glass', 'steel', 'plaster', 'bridge', 'foliage', 'accent', 'jade'];
 const PARTICLE_KINDS = ['smoke', 'dust', 'fire', 'shard'];
 
-// Zero-allocation packed integer spatial key: gx,gy in [-128..127], gz in [0..63]
+// Zero-allocation packed integer spatial key: gx,gy in [-256..255], gz in [0..63]
 export function packGridKey(gx, gy, gz) {
-  return ((gx + 128) << 14) | ((gy + 128) << 6) | (gz & 63);
+  return ((gx + 256) << 15) | ((gy + 256) << 6) | (gz & 63);
 }
 
 // 2D XY spatial hash cell key for fast debris/rubble collision lookup
@@ -242,7 +242,11 @@ export class DestructionWorld {
         tipX: ch.tipX, tipY: ch.tipY,
         angle: ch.angle,
         impacted: ch.impacted ? 1 : 0,
-        boundR: ch.boundR || 3,
+        spanZ: ch.spanZ || 4,
+        colR: ch.colR || 2.2,
+        comLx: ch.comLx || 0,
+        comLy: ch.comLy || 0,
+        comLz: ch.comLz || 1,
         blocksRef: ch.blocks,
         mask,
       });
@@ -314,6 +318,16 @@ export class DestructionWorld {
       carBuf[o + 4] = c.alive ? 1 : 0;
     }
 
+    const boatList = this.city.boats || [];
+    const boatBuf = new Float32Array(boatList.length * 5);
+    for (let i = 0; i < boatList.length; i++) {
+      const bt = boatList[i];
+      const o = i * 5;
+      boatBuf[o] = bt.x; boatBuf[o + 1] = bt.y; boatBuf[o + 2] = bt.z;
+      boatBuf[o + 3] = bt.launched ? 1 : 0;
+      boatBuf[o + 4] = bt.alive ? 1 : 0;
+    }
+
     this.history.push({
       buildings: bldgSnaps,
       chunks: chunkSnaps,
@@ -325,6 +339,7 @@ export class DestructionWorld {
       partBuf,
       shockBuf,
       carBuf,
+      boatBuf,
     });
 
     if (this.history.length > MAX_HISTORY_FRAMES) {
@@ -404,12 +419,16 @@ export class DestructionWorld {
         vx: 0, vy: 0, vz: 0,
         axisX: cs.axisX, axisY: cs.axisY,
         tipX: cs.tipX, tipY: cs.tipY,
-        angle: cs.angle, angVel: 0.6,
+        angle: cs.angle, angVel: 0.45,
         blocks: cs.blocksRef,
         aliveSet,
         aliveCount,
         impacted: !!cs.impacted,
-        boundR: cs.boundR || 3,
+        spanZ: cs.spanZ || 4,
+        colR: cs.colR || 2.2,
+        comLx: cs.comLx || 0,
+        comLy: cs.comLy || 0,
+        comLz: cs.comLz || 1,
         age: 0,
         dustAccum: 0,
       };
@@ -425,7 +444,7 @@ export class DestructionWorld {
         x: db[o], y: db[o + 1], z: db[o + 2],
         rx: db[o + 3], ry: db[o + 4], rz: db[o + 5],
         w, d, h,
-        rad: (w + d + h) * 0.19,
+        rad: Math.min(w, d, h) * 0.38,
         mass: Math.max(0.25, w * d * h),
         material: MAT_LIST[db[o + 9]] || 'concrete',
         scorch: db[o + 10],
@@ -497,6 +516,19 @@ export class DestructionWorld {
       c.launched = cab[o + 3] === 1;
       c.alive = cab[o + 4] === 1;
       c.vx = 0; c.vy = 0; c.vz = 0;
+    }
+
+    const btb = snap.boatBuf;
+    const boatList = this.city.boats || [];
+    if (btb) {
+      for (let i = 0; i < boatList.length && i * 5 < btb.length; i++) {
+        const bt = boatList[i];
+        const o = i * 5;
+        bt.x = btb[o]; bt.y = btb[o + 1]; bt.z = btb[o + 2];
+        bt.launched = btb[o + 3] === 1;
+        bt.alive = btb[o + 4] === 1;
+        bt.vx = 0; bt.vy = 0; bt.vz = 0;
+      }
     }
   }
 
@@ -573,7 +605,7 @@ export class DestructionWorld {
 
         const norm = clamp(1 - dist / (radius * 1.2), 0, 1);
         const falloff = norm * norm * (0.48 + 0.52 * norm);
-        const matMult = b.material === 'glass' ? 1.5 : b.material === 'steel' ? 0.85 : 1.0;
+        const matMult = b.material === 'glass' ? 1.5 : b.material === 'jade' ? 0.78 : b.material === 'steel' ? 0.85 : 1.0;
         const dmg = power * falloff * matMult;
 
         if (dmg > 6) {
@@ -584,12 +616,12 @@ export class DestructionWorld {
           }
           if (b.hp <= 0) {
             const invD = dist > 0.05 ? 1 / dist : 1;
-            const speed = (3.8 + falloff * (opts.ejectSpeed || 12.0)) / Math.sqrt(b.mass);
+            const speed = clamp((2.6 + falloff * (opts.ejectSpeed || 8.4)) / Math.sqrt(Math.max(0.55, b.mass)), 1.5, 12.5);
             hitBlocks.push({
               block: b,
-              vx: dx * invD * speed + (opts.dirX || 0) + (Math.random() - 0.5) * 2.2,
-              vy: dy * invD * speed + (opts.dirY || 0) + (Math.random() - 0.5) * 2.2,
-              vz: Math.max(0.8, dz * invD * speed + 2.2 + falloff * 4.2),
+              vx: dx * invD * speed + (opts.dirX || 0) * 0.65 + (Math.random() - 0.5) * 1.8,
+              vy: dy * invD * speed + (opts.dirY || 0) * 0.65 + (Math.random() - 0.5) * 1.8,
+              vz: clamp(dz * invD * speed + 1.8 + falloff * 3.0, 0.7, 9.5),
               shatter: falloff > 0.6,
             });
             affectedBuildings.add(b.buildingId);
@@ -617,10 +649,10 @@ export class DestructionWorld {
       const dz = d.z - ez;
       const dist = Math.hypot(dx, dy, dz);
       if (dist < radius * 1.5 && dist > 0.05) {
-        const push = (1 - dist / (radius * 1.5)) * (7 + radius * 1.1);
-        d.vx += (dx / dist) * push;
-        d.vy += (dy / dist) * push;
-        d.vz += Math.max(1.8, (dz / dist) * push + 2.8);
+        const push = Math.min(10.5, (1 - dist / (radius * 1.5)) * (5.2 + radius * 0.7));
+        d.vx = clamp(d.vx + (dx / dist) * push, -15, 15);
+        d.vy = clamp(d.vy + (dy / dist) * push, -15, 15);
+        d.vz = clamp(d.vz + Math.max(1.4, (dz / dist) * push + 2.0), -18, 12);
       }
     }
 
@@ -634,9 +666,9 @@ export class DestructionWorld {
         const f = clamp(1 - dist / (radius * 1.35), 0.15, 1);
         const inv = dist > 0.05 ? 1 / dist : 1;
         car.launched = true;
-        car.vx += dx * inv * (6.5 + f * 11);
-        car.vy += dy * inv * (6.5 + f * 11);
-        car.vz += 4.5 + f * 9;
+        car.vx += dx * inv * (5.5 + f * 8.5);
+        car.vy += dy * inv * (5.5 + f * 8.5);
+        car.vz += 3.8 + f * 7.2;
       }
     }
 
@@ -651,9 +683,9 @@ export class DestructionWorld {
           const f = clamp(1 - dist / (radius * 1.45), 0.15, 1);
           const inv = dist > 0.05 ? 1 / dist : 1;
           boat.launched = true;
-          boat.vx += dx * inv * (5.5 + f * 10);
-          boat.vy += dy * inv * (5.5 + f * 10);
-          boat.vz += 4.0 + f * 8.5;
+          boat.vx += dx * inv * (5.0 + f * 8.0);
+          boat.vy += dy * inv * (5.0 + f * 8.0);
+          boat.vz += 3.5 + f * 7.0;
         }
       }
     }
@@ -690,8 +722,8 @@ export class DestructionWorld {
 
     for (let i = 0; i < pieces; i++) {
       const scale = cohesiveFall ? 0.86 : pieces === 1 ? 0.78 + Math.random() * 0.18 : 0.46 + Math.random() * 0.24;
-      const jitter = cohesiveFall ? 0.12 : 0.4;
-      const spin = cohesiveFall ? 2.6 : 7.0;
+      const jitter = cohesiveFall ? 0.12 : 0.36;
+      const spin = cohesiveFall ? 2.4 : 5.8;
 
       this.spawnDebris({
         x: bx + (Math.random() - 0.5) * b.w * jitter,
@@ -700,9 +732,9 @@ export class DestructionWorld {
         w: b.w * scale,
         d: b.d * scale,
         h: b.h * scale * (isGlass && !cohesiveFall ? 0.4 : 0.88),
-        vx: vx + (Math.random() - 0.5) * (cohesiveFall ? 1.5 : 2.3),
-        vy: vy + (Math.random() - 0.5) * (cohesiveFall ? 1.5 : 2.3),
-        vz: vz + (Math.random() - 0.3) * (cohesiveFall ? 0.8 : 1.8),
+        vx: vx + (Math.random() - 0.5) * (cohesiveFall ? 1.2 : 1.9),
+        vy: vy + (Math.random() - 0.5) * (cohesiveFall ? 1.2 : 1.9),
+        vz: vz + (Math.random() - 0.3) * (cohesiveFall ? 0.7 : 1.5),
         rx: (Math.random() - 0.5) * (cohesiveFall ? 0.25 : 0.6),
         ry: (Math.random() - 0.5) * (cohesiveFall ? 0.25 : 0.6),
         rz: (Math.random() - 0.5) * (cohesiveFall ? 0.25 : 0.6),
@@ -726,9 +758,9 @@ export class DestructionWorld {
             x: bx + (Math.random() - 0.5) * 0.7,
             y: by + (Math.random() - 0.5) * 0.7,
             z: bz + Math.random() * b.h,
-            vx: vx * 0.6 + (Math.random() - 0.5) * 5.2,
-            vy: vy * 0.6 + (Math.random() - 0.5) * 5.2,
-            vz: vz * 0.4 + 1.2 + Math.random() * 3.2,
+            vx: vx * 0.55 + (Math.random() - 0.5) * 4.4,
+            vy: vy * 0.55 + (Math.random() - 0.5) * 4.4,
+            vz: vz * 0.35 + 1.0 + Math.random() * 2.6,
             size: 0.14 + Math.random() * 0.14,
             life: 0.55 + Math.random() * 0.55,
             maxLife: 1.1,
@@ -741,9 +773,9 @@ export class DestructionWorld {
         x: bx + (Math.random() - 0.5) * 0.55,
         y: by + (Math.random() - 0.5) * 0.55,
         z: bz + b.h * 0.35,
-        vx: vx * 0.25 + (Math.random() - 0.5) * 1.6,
-        vy: vy * 0.25 + (Math.random() - 0.5) * 1.6,
-        vz: 0.85 + Math.random() * 1.4,
+        vx: vx * 0.22 + (Math.random() - 0.5) * 1.4,
+        vy: vy * 0.22 + (Math.random() - 0.5) * 1.4,
+        vz: 0.85 + Math.random() * 1.35,
         size: 0.38 + Math.random() * 0.44,
         life: 0.95 + Math.random() * 0.85,
         maxLife: 1.8,
@@ -756,9 +788,13 @@ export class DestructionWorld {
       const old = this.debris.shift();
       if (old && old.z < 2.2) this._pushRubble(old, Math.max(0, old.z - old.h * 0.35));
     }
-    const rad = (d.w + d.d + d.h) * 0.19;
+    // Tighter collision radius so adjacent 1-unit grid blocks never falsely overlap on spawn!
+    const rad = Math.min(d.w, d.d, d.h) * 0.38;
     const mass = Math.max(0.25, d.w * d.d * d.h);
-    this.debris.push({ ...d, rad, mass, age: 0, bounces: 0 });
+    const vx = clamp(d.vx, -15, 15);
+    const vy = clamp(d.vy, -15, 15);
+    const vz = clamp(d.vz, -18, 12);
+    this.debris.push({ ...d, vx, vy, vz, rad, mass, age: 0, bounces: 0 });
   }
 
   _pushRubble(d, settleZ = 0) {
@@ -865,7 +901,8 @@ export class DestructionWorld {
     const axisX = -ny;
     const axisY = nx;
 
-    let maxLocalR = 1.5;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    let sumLx = 0, sumLy = 0, sumLz = 0;
     const chunkBlocks = new Array(compBlocks.length);
     for (let i = 0; i < compBlocks.length; i++) {
       const b = compBlocks[i];
@@ -878,11 +915,17 @@ export class DestructionWorld {
       const bx = b.x + (b.sagX || 0);
       const by = b.y + (b.sagY || 0);
       const bz = Math.max(0, b.z + (b.sagZ || 0)) + b.h * 0.5;
+      if (bx < minX) minX = bx;
+      if (bx > maxX) maxX = bx;
+      if (by < minY) minY = by;
+      if (by > maxY) maxY = by;
+
       const lx = bx - px;
       const ly = by - py;
       const lz = bz - pz;
-      const lr = Math.hypot(lx, ly, lz);
-      if (lr > maxLocalR) maxLocalR = lr;
+      sumLx += lx;
+      sumLy += ly;
+      sumLz += lz;
 
       const isInterior =
         aliveSet.has(packGridKey(b.gx + 1, b.gy, b.gz)) &&
@@ -914,39 +957,50 @@ export class DestructionWorld {
     for (let i = 0; i < seamDust; i++) {
       const b = compBlocks[Math.floor(Math.random() * compBlocks.length)];
       const ang = Math.random() * Math.PI * 2;
-      const spd = 1.2 + Math.random() * 2.6;
+      const spd = 1.0 + Math.random() * 2.2;
       this.spawnDust(
         b.x + (Math.random() - 0.5) * 0.6,
         b.y + (Math.random() - 0.5) * 0.6,
         minZ + Math.random() * 0.9,
-        Math.cos(ang) * spd + nx * 1.1,
-        Math.sin(ang) * spd + ny * 1.1,
-        0.55 + Math.random() * 1.25,
+        Math.cos(ang) * spd + nx * 0.8,
+        Math.sin(ang) * spd + ny * 0.8,
+        0.5 + Math.random() * 1.1,
         0.5 + Math.random() * 0.45,
         1.45 + Math.random() * 0.85
       );
     }
 
-    const spanZ = Math.max(1, maxZ - minZ);
+    const spanX = Math.max(1, maxX - minX + 1);
+    const spanY = Math.max(1, maxY - minY + 1);
+    const spanZ = Math.max(1.2, maxZ - minZ);
+    const comLx = sumLx / compBlocks.length;
+    const comLy = sumLy / compBlocks.length;
+    const comLz = sumLz / compBlocks.length;
+    const colR = clamp(Math.max(spanX, spanY, spanZ * 0.42) * 0.52, 1.25, 5.2);
+
     this.fallingChunks.push({
       buildingId: bldg.id,
       x: px,
       y: py,
       z: pz,
-      vx: nx * 1.2,
-      vy: ny * 1.2,
-      vz: -0.5,
+      vx: nx * 0.75,
+      vy: ny * 0.75,
+      vz: -0.35,
       axisX,
       axisY,
       tipX: nx,
       tipY: ny,
-      angle: 0.03,
-      angVel: 0.52 + clamp(spanZ * 0.022, 0, 0.32),
+      angle: 0.02,
+      angVel: clamp(0.45 / Math.sqrt(spanZ * 0.14 + 0.8), 0.16, 0.46),
       blocks: chunkBlocks,
       aliveSet,
       aliveCount: chunkBlocks.length,
       impacted: false,
-      boundR: maxLocalR + 1.0,
+      spanZ,
+      colR,
+      comLx,
+      comLy,
+      comLz,
       age: 0,
       dustAccum: 0,
     });
@@ -968,11 +1022,11 @@ export class DestructionWorld {
       this.spawnDebris({
         x: wx, y: wy, z: wz,
         w: cb.w * 0.85, d: cb.d * 0.85, h: cb.h * 0.82,
-        vx: ch.vx * 0.6 + (Math.random() - 0.5) * 3.0,
-        vy: ch.vy * 0.6 + (Math.random() - 0.5) * 3.0,
-        vz: Math.max(0.5, ch.vz * 0.3 + Math.random() * 2.0),
+        vx: clamp(ch.vx * 0.45, -5, 5) + (Math.random() - 0.5) * 2.2,
+        vy: clamp(ch.vy * 0.45, -5, 5) + (Math.random() - 0.5) * 2.2,
+        vz: clamp(ch.vz * 0.25 + 0.6 + Math.random() * 1.4, 0.4, 3.2),
         rx: (Math.random() - 0.5) * 0.6, ry: (Math.random() - 0.5) * 0.6, rz: (Math.random() - 0.5) * 0.6,
-        vrx: (Math.random() - 0.5) * 4.5, vry: (Math.random() - 0.5) * 4.5, vrz: (Math.random() - 0.5) * 4.0,
+        vrx: (Math.random() - 0.5) * 4.0, vry: (Math.random() - 0.5) * 4.0, vrz: (Math.random() - 0.5) * 3.5,
         material: cb.material, scorch: cb.scorch, burn: 0, heavy: true, sourceBuilding: ch.buildingId,
       });
     }
@@ -1296,28 +1350,47 @@ export class DestructionWorld {
   _updateFallingChunks(dt) {
     const chunks = this.fallingChunks;
 
-    // 0. Check mid-air FallingChunk <-> FallingChunk collisions so colliding groups bounce & fracture into outlined blocks!
+    // Precompute rotated center-of-mass world positions for accurate chunk-to-chunk collisions
+    for (let i = 0; i < chunks.length; i++) {
+      const ch = chunks[i];
+      fillAxisRotationMatrix(ch.axisX, ch.axisY, ch.angle, _chunkMat);
+      ch._comX = ch.x + _chunkMat[0] * (ch.comLx || 0) + _chunkMat[1] * (ch.comLy || 0) + _chunkMat[2] * (ch.comLz || 1);
+      ch._comY = ch.y + _chunkMat[3] * (ch.comLx || 0) + _chunkMat[4] * (ch.comLy || 0) + _chunkMat[5] * (ch.comLz || 1);
+      ch._comZ = ch.z + _chunkMat[6] * (ch.comLx || 0) + _chunkMat[7] * (ch.comLy || 0) + _chunkMat[8] * (ch.comLz || 1);
+    }
+
+    // 0. Realistic damped FallingChunk <-> FallingChunk collisions (only when approaching, never runaway!)
     for (let i = 0; i < chunks.length; i++) {
       const a = chunks[i];
       for (let j = i + 1; j < chunks.length; j++) {
         const b = chunks[j];
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const dz = b.z - a.z;
-        const rSum = (a.boundR + b.boundR) * 0.65;
+        const dx = b._comX - a._comX;
+        const dy = b._comY - a._comY;
+        const dz = b._comZ - a._comZ;
+        const rSum = ((a.colR || 2.2) + (b.colR || 2.2)) * 0.82;
         const dSq = dx * dx + dy * dy + dz * dz;
         if (dSq < rSum * rSum && dSq > 0.01) {
           const dist = Math.sqrt(dSq);
           const nx = dx / dist, ny = dy / dist;
-          const push = Math.min(0.45, (rSum - dist) * 0.3);
+          const push = Math.min(0.14, (rSum - dist) * 0.18);
           a.x -= nx * push; a.y -= ny * push;
           b.x += nx * push; b.y += ny * push;
-          a.vx -= nx * 2.2; a.vy -= ny * 2.2;
-          b.vx += nx * 2.2; b.vy += ny * 2.2;
+
+          // Only apply collision impulse when actually approaching each other (vn < 0)!
+          const rvx = b.vx - a.vx;
+          const rvy = b.vy - a.vy;
+          const vn = rvx * nx + rvy * ny;
+          if (vn < 0) {
+            const imp = Math.min(3.0, -(1 + 0.22) * vn * 0.5);
+            a.vx = clamp(a.vx - nx * imp, -7.5, 7.5);
+            a.vy = clamp(a.vy - ny * imp, -7.5, 7.5);
+            b.vx = clamp(b.vx + nx * imp, -7.5, 7.5);
+            b.vy = clamp(b.vy + ny * imp, -7.5, 7.5);
+          }
           a.impacted = true;
           b.impacted = true;
-          if (Math.random() < 0.35) {
-            this.spawnDust((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, (a.z + b.z) * 0.5, (Math.random() - 0.5) * 2.5, (Math.random() - 0.5) * 2.5, 1.0, 0.55, 1.3);
+          if (Math.random() < 0.25) {
+            this.spawnDust((a._comX + b._comX) * 0.5, (a._comY + b._comY) * 0.5, (a._comZ + b._comZ) * 0.5, (Math.random() - 0.5) * 1.8, (Math.random() - 0.5) * 1.8, 0.9, 0.5, 1.25);
           }
         }
       }
@@ -1327,12 +1400,22 @@ export class DestructionWorld {
       const ch = chunks[i];
       ch.age += dt;
 
-      // Gravity accelerates both vertical drop and realistic toppling torque
-      ch.vz -= GRAVITY * 0.78 * dt;
-      ch.angVel += (2.5 + 3.9 * Math.sin(Math.max(0.16, ch.angle))) * dt;
-      ch.angle = Math.min(Math.PI * 0.56, ch.angle + ch.angVel * dt);
-      ch.vx += ch.tipX * (1.2 + 2.5 * Math.sin(ch.angle)) * dt;
-      ch.vy += ch.tipY * (1.2 + 2.5 * Math.sin(ch.angle)) * dt;
+      // Realistic height-scaled toppling gravity: tall towers tip heavily & grandly instead of slingshotting!
+      const effLen = Math.max(2.6, (ch.spanZ || 4) * 0.65);
+      const maxAngVel = clamp(3.4 / Math.sqrt(effLen * 0.35), 0.92, 2.2);
+      ch.vz = Math.max(-16, ch.vz - GRAVITY * 0.72 * dt);
+
+      if (ch.angle < Math.PI * 0.52) {
+        const angAcc = ((GRAVITY * 0.44) / effLen) * (0.28 + Math.sin(Math.max(0.12, ch.angle)));
+        ch.angVel = Math.min(maxAngVel, ch.angVel + angAcc * dt);
+        ch.angle = Math.min(Math.PI * 0.54, ch.angle + ch.angVel * dt);
+        ch.vx = clamp(ch.vx + ch.tipX * (0.55 + 1.15 * Math.sin(ch.angle)) * dt, -6.5, 6.5);
+        ch.vy = clamp(ch.vy + ch.tipY * (0.55 + 1.15 * Math.sin(ch.angle)) * dt, -6.5, 6.5);
+      } else {
+        ch.angVel *= Math.exp(-5.0 * dt);
+        ch.vx *= Math.exp(-3.5 * dt);
+        ch.vy *= Math.exp(-3.5 * dt);
+      }
 
       ch.x += ch.vx * dt;
       ch.y += ch.vy * dt;
@@ -1343,13 +1426,13 @@ export class DestructionWorld {
       const pivotOnIsland = Math.abs(ch.x) <= WORLD_HALF + 1.2 && Math.abs(ch.y) <= WORLD_HALF + 1.2;
       if (pivotOnIsland && ch.z < 0.28) {
         if (ch.angle >= Math.PI * 0.44) {
-          ch.z -= 2.4 * dt;
+          ch.z -= 2.2 * dt;
         } else {
           ch.z = 0.28;
-          if (ch.vz < 0) ch.vz *= -0.1;
+          if (ch.vz < 0) ch.vz *= -0.08;
         }
-        ch.vx *= Math.exp(-3.2 * dt);
-        ch.vy *= Math.exp(-3.2 * dt);
+        ch.vx *= Math.exp(-3.8 * dt);
+        ch.vy *= Math.exp(-3.8 * dt);
       }
 
       fillAxisRotationMatrix(ch.axisX, ch.axisY, ch.angle, _chunkMat);
@@ -1374,10 +1457,10 @@ export class DestructionWorld {
 
         const onIsland = Math.abs(wx) <= WORLD_HALF + 1.2 && Math.abs(wy) <= WORLD_HALF + 1.2;
 
-        // Block linear velocity = v + omega x r (omega = (axisX, axisY, 0) * angVel)
-        const bvx = ch.vx + ch.axisY * ch.angVel * rz;
-        const bvy = ch.vy - ch.axisX * ch.angVel * rz;
-        const bvz = ch.vz + (ch.axisX * ry - ch.axisY * rx) * ch.angVel;
+        // Block linear velocity = v + omega x r (strictly clamped so tall tips crumble heavily instead of launching!)
+        const bvx = clamp(ch.vx + ch.axisY * ch.angVel * rz, -12, 12);
+        const bvy = clamp(ch.vy - ch.axisX * ch.angVel * rz, -12, 12);
+        const bvz = clamp(ch.vz + (ch.axisX * ry - ch.axisY * rx) * ch.angVel, -14, 6);
 
         // 1. Ground slam -> mark chunk impacted (reveals fractured cube outlines!) & shatter edge into colliding debris + dust!
         if (onIsland && wz <= cb.h * 0.48) {
@@ -1395,15 +1478,15 @@ export class DestructionWorld {
               w: cb.w * 0.84,
               d: cb.d * 0.84,
               h: cb.h * 0.8,
-              vx: bvx * 0.42 + (Math.random() - 0.5) * 3.4,
-              vy: bvy * 0.42 + (Math.random() - 0.5) * 3.4,
-              vz: Math.max(1.2, Math.abs(bvz) * 0.24 + Math.random() * 1.4),
+              vx: clamp(bvx * 0.28, -5.8, 5.8) + (Math.random() - 0.5) * 2.2,
+              vy: clamp(bvy * 0.28, -5.8, 5.8) + (Math.random() - 0.5) * 2.2,
+              vz: clamp(Math.abs(bvz) * 0.16 + 0.65 + Math.random() * 0.9, 0.7, 3.6),
               rx: (Math.random() - 0.5) * 0.5,
               ry: (Math.random() - 0.5) * 0.5,
               rz: (Math.random() - 0.5) * 0.5,
-              vrx: (Math.random() - 0.5) * 5.0,
-              vry: (Math.random() - 0.5) * 5.0,
-              vrz: (Math.random() - 0.5) * 4.0,
+              vrx: (Math.random() - 0.5) * 4.2,
+              vry: (Math.random() - 0.5) * 4.2,
+              vrz: (Math.random() - 0.5) * 3.5,
               material: cb.material,
               scorch: cb.scorch,
               burn: 0,
@@ -1418,9 +1501,9 @@ export class DestructionWorld {
               wx + (Math.random() - 0.5) * 0.4,
               wy + (Math.random() - 0.5) * 0.4,
               0.24,
-              ch.tipX * (1.8 + Math.random() * 2.5) + (-ch.tipY * side) * (1.2 + Math.random() * 2.0),
-              ch.tipY * (1.8 + Math.random() * 2.5) + (ch.tipX * side) * (1.2 + Math.random() * 2.0),
-              0.7 + Math.random() * 1.4,
+              ch.tipX * (1.4 + Math.random() * 2.0) + (-ch.tipY * side) * (1.0 + Math.random() * 1.6),
+              ch.tipY * (1.4 + Math.random() * 2.0) + (ch.tipX * side) * (1.0 + Math.random() * 1.6),
+              0.65 + Math.random() * 1.25,
               0.56 + Math.random() * 0.52,
               1.65 + Math.random() * 0.95
             );
@@ -1443,25 +1526,25 @@ export class DestructionWorld {
               tb.dirty = true;
             }
             if (hit.hp <= 0) {
-              this.destroyBlock(hit, bvx * 0.55, bvy * 0.55, 0.8, false, true);
+              this.destroyBlock(hit, clamp(bvx * 0.32, -5.5, 5.5), clamp(bvy * 0.32, -5.5, 5.5), 0.7, false, true);
             }
             cb.alive = false;
             ch.aliveCount--;
             if (ch.aliveSet) ch.aliveSet.delete(packGridKey(cb.gx, cb.gy, cb.gz));
-            ch.angVel *= 0.96;
+            ch.angVel *= 0.95;
             this.spawnDebris({
               x: wx, y: wy, z: wz,
               w: cb.w * 0.82, d: cb.d * 0.82, h: cb.h * 0.8,
-              vx: bvx * 0.35 + (Math.random() - 0.5) * 2.5,
-              vy: bvy * 0.35 + (Math.random() - 0.5) * 2.5,
-              vz: 1.4 + Math.random() * 1.5,
+              vx: clamp(bvx * 0.25, -5.2, 5.2) + (Math.random() - 0.5) * 1.9,
+              vy: clamp(bvy * 0.25, -5.2, 5.2) + (Math.random() - 0.5) * 1.9,
+              vz: 1.0 + Math.random() * 1.3,
               rx: 0, ry: 0, rz: 0,
-              vrx: (Math.random() - 0.5) * 5, vry: (Math.random() - 0.5) * 5, vrz: (Math.random() - 0.5) * 4,
+              vrx: (Math.random() - 0.5) * 4.2, vry: (Math.random() - 0.5) * 4.2, vrz: (Math.random() - 0.5) * 3.5,
               material: cb.material, scorch: cb.scorch, burn: 0, heavy: true, sourceBuilding: ch.buildingId,
             });
             this.spawnDust(
               wx, wy, wz,
-              (Math.random() - 0.5) * 2.4, (Math.random() - 0.5) * 2.4, 0.9 + Math.random() * 1.0,
+              (Math.random() - 0.5) * 2.0, (Math.random() - 0.5) * 2.0, 0.85 + Math.random() * 0.9,
               0.52 + Math.random() * 0.36, 1.3
             );
           }
@@ -1486,9 +1569,9 @@ export class DestructionWorld {
           const wz = ch.z + m6 * cb.lx + m7 * cb.ly + m8 * cb.lz;
           this.spawnDust(
             wx, wy, wz,
-            (Math.random() - 0.5) * 1.6 - ch.tipX * 0.6,
-            (Math.random() - 0.5) * 1.6 - ch.tipY * 0.6,
-            0.5 + Math.random() * 0.9,
+            (Math.random() - 0.5) * 1.4 - ch.tipX * 0.5,
+            (Math.random() - 0.5) * 1.4 - ch.tipY * 0.5,
+            0.5 + Math.random() * 0.85,
             0.46 + Math.random() * 0.38,
             1.25 + Math.random() * 0.65
           );
@@ -1496,7 +1579,7 @@ export class DestructionWorld {
         }
       }
 
-      if (ch.aliveCount <= 0 || ch.age > 8.5 || ch.z < -20) {
+      if (ch.aliveCount <= 0 || ch.age > 9.5 || ch.z < -20) {
         chunks.splice(i, 1);
       }
     }
@@ -1515,7 +1598,7 @@ export class DestructionWorld {
       this._insertSpatial2D(this._debrisGrid, Math.floor(d.x * invCell), Math.floor(d.y * invCell), i);
     }
 
-    // 2. Debris <-> Debris 3D collision & bounce
+    // 2. Debris <-> Debris 3D collision & damped bounce (capped separation so piles never explode!)
     for (let i = 0; i < debris.length; i++) {
       const a = debris[i];
       const cx = Math.floor(a.x * invCell);
@@ -1542,13 +1625,13 @@ export class DestructionWorld {
             const nx = dx / dist;
             const ny = dy / dist;
             const nz = dz / dist;
-            const overlap = minDist - dist;
+            const overlap = Math.min(minDist - dist, 0.22) * 0.55;
 
             const invMa = 1 / a.mass;
             const invMb = 1 / b.mass;
             const invSum = invMa + invMb;
 
-            // Separate overlapping chunks cleanly
+            // Gently separate overlapping chunks
             const sepA = overlap * (invMa / invSum);
             const sepB = overlap * (invMb / invSum);
             a.x -= nx * sepA;
@@ -1565,24 +1648,24 @@ export class DestructionWorld {
             const vn = rvx * nx + rvy * ny + rvz * nz;
 
             if (vn < 0) {
-              const restitution = 0.36;
-              const jImp = (-(1 + restitution) * vn) / invSum;
+              const restitution = 0.24;
+              const jImp = Math.min(8.0, (-(1 + restitution) * vn) / invSum);
               const jx = nx * jImp;
               const jy = ny * jImp;
               const jz = nz * jImp;
 
-              a.vx -= jx * invMa;
-              a.vy -= jy * invMa;
-              a.vz -= jz * invMa;
-              b.vx += jx * invMb;
-              b.vy += jy * invMb;
-              b.vz += jz * invMb;
+              a.vx = clamp(a.vx - jx * invMa, -15, 15);
+              a.vy = clamp(a.vy - jy * invMa, -15, 15);
+              a.vz = clamp(a.vz - jz * invMa, -18, 11);
+              b.vx = clamp(b.vx + jx * invMb, -15, 15);
+              b.vy = clamp(b.vy + jy * invMb, -15, 15);
+              b.vz = clamp(b.vz + jz * invMb, -18, 11);
 
-              // Tangential friction + spin transfer for natural tumbling clatter
+              // Tangential friction + spin transfer for heavy concrete clatter
               const tx = rvx - vn * nx;
               const ty = rvy - vn * ny;
               const tz = rvz - vn * nz;
-              const fric = 0.16 / invSum;
+              const fric = 0.14 / invSum;
               a.vx += tx * fric * invMa;
               a.vy += ty * fric * invMa;
               a.vz += tz * fric * invMa;
@@ -1590,20 +1673,20 @@ export class DestructionWorld {
               b.vy -= ty * fric * invMb;
               b.vz -= tz * fric * invMb;
 
-              const spinKick = clamp(-vn * 0.42, 0, 3.2);
-              a.vrx += (ny * tz - nz * ty) * 0.25 + (Math.random() - 0.5) * spinKick;
-              a.vry += (nz * tx - nx * tz) * 0.25 + (Math.random() - 0.5) * spinKick;
-              b.vrx -= (ny * tz - nz * ty) * 0.25 + (Math.random() - 0.5) * spinKick;
-              b.vry -= (nz * tx - nx * tz) * 0.25 + (Math.random() - 0.5) * spinKick;
+              const spinKick = clamp(-vn * 0.32, 0, 2.4);
+              a.vrx += (ny * tz - nz * ty) * 0.2 + (Math.random() - 0.5) * spinKick;
+              a.vry += (nz * tx - nx * tz) * 0.2 + (Math.random() - 0.5) * spinKick;
+              b.vrx -= (ny * tz - nz * ty) * 0.2 + (Math.random() - 0.5) * spinKick;
+              b.vry -= (nz * tx - nx * tz) * 0.2 + (Math.random() - 0.5) * spinKick;
 
               if (-vn > 4.4 && Math.random() < 0.35) {
                 this.spawnDust(
                   (a.x + b.x) * 0.5,
                   (a.y + b.y) * 0.5,
                   (a.z + b.z) * 0.5,
-                  (a.vx + b.vx) * 0.18 + (Math.random() - 0.5) * 1.4,
-                  (a.vy + b.vy) * 0.18 + (Math.random() - 0.5) * 1.4,
-                  0.6 + Math.random() * 0.8,
+                  (a.vx + b.vx) * 0.16 + (Math.random() - 0.5) * 1.2,
+                  (a.vy + b.vy) * 0.16 + (Math.random() - 0.5) * 1.2,
+                  0.55 + Math.random() * 0.7,
                   0.34 + Math.random() * 0.24,
                   0.95
                 );

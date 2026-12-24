@@ -545,7 +545,7 @@ export class WeaponSystem {
       const b = c.b;
       const falloff = clamp(1 - c.dist3D / (pierceRadius * 1.5), 0.28, 1);
       const rawDmg = Math.min(460, kineticEnergy * 0.55) * falloff;
-      const resist = b.material === 'steel' ? 1.25 : b.material === 'glass' ? 0.42 : 0.9;
+      const resist = b.material === 'jade' ? 1.35 : b.material === 'steel' ? 1.25 : b.material === 'glass' ? 0.42 : 0.9;
 
       b.hp -= rawDmg;
       b.scorch = clamp(b.scorch + 0.55 * falloff, 0, 1);
@@ -558,9 +558,9 @@ export class WeaponSystem {
       if (b.hp <= 0) {
         this.world.destroyBlock(
           b,
-          vec.nx * 17 + (b.x - c.cx) * 3.4,
-          vec.ny * 17 + (b.y - c.cy) * 3.4,
-          1.9 + (Math.random() - 0.5) * 2.2,
+          vec.nx * 9.5 + (b.x - c.cx) * 2.0,
+          vec.ny * 9.5 + (b.y - c.cy) * 2.0,
+          1.4 + (Math.random() - 0.5) * 1.6,
           true
         );
       }
@@ -1272,7 +1272,7 @@ export class WeaponSystem {
         }
       }
 
-      if (r.age > 7.5 || r.energy <= 0 || Math.hypot(r.x, r.y) > 115) {
+      if (r.age > 10.5 || r.energy <= 0 || Math.hypot(r.x, r.y) > 220) {
         this.rams.splice(i, 1);
       }
     }
@@ -1292,15 +1292,15 @@ export class WeaponSystem {
           kind: 'carpet',
           x: j.x + spreadX,
           y: j.y + spreadY,
-          z: 24,
+          z: 44,
           tx: j.x + j.nx * 1.6 + spreadX,
           ty: j.y + j.ny * 1.6 + spreadY,
           tz: 0.4,
           t: 0,
-          duration: 0.36,
+          duration: 0.42,
           sx: j.x + spreadX,
           sy: j.y + spreadY,
-          sz: 24,
+          sz: 44,
           radius: 3.2,
           power: 330,
         });

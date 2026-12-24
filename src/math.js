@@ -34,7 +34,7 @@ export class IsoCamera {
     this.pitch = 0.58;
     this.zoom = 10.2;
     this.targetZoom = 10.2;
-    this.minZoom = 3.2;
+    this.minZoom = 1.8;
     this.maxZoom = 48;
 
     this.width = 1280;
@@ -90,8 +90,8 @@ export class IsoCamera {
   }
 
   panToWorld(wx, wy, immediate = false) {
-    this.targetCx = clamp(wx, -84, 84);
-    this.targetCy = clamp(wy, -84, 84);
+    this.targetCx = clamp(wx, -186, 186);
+    this.targetCy = clamp(wy, -186, 186);
     if (immediate) {
       this.cx = this.targetCx;
       this.cy = this.targetCy;
@@ -104,8 +104,8 @@ export class IsoCamera {
     const dry = -dy / (scale * this.sinP);
     const dwx = drx * this.cosY + dry * this.sinY;
     const dwy = -drx * this.sinY + dry * this.cosY;
-    this.targetCx = clamp(this.targetCx + dwx, -84, 84);
-    this.targetCy = clamp(this.targetCy + dwy, -84, 84);
+    this.targetCx = clamp(this.targetCx + dwx, -186, 186);
+    this.targetCy = clamp(this.targetCy + dwy, -186, 186);
     this.cx = this.targetCx;
     this.cy = this.targetCy;
   }

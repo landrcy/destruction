@@ -1,7 +1,7 @@
 // Minimalist Architectural Isometric Vector Renderer
 // Lazy-fracture intact proxy rendering, batched shadows, zero-alloc hot loops & live aim overlays
 import { clamp } from './math.js';
-import { MATERIALS, WORLD_HALF } from './city.js';
+import { MATERIALS, WORLD_HALF, forEachSectorBuilding } from './city.js';
 import { packGridKey, fillAxisRotationMatrix } from './physics.js';
 
 const THEMES = {
@@ -179,8 +179,19 @@ export class IsoRenderer {
     // 3. Ground blast craters (with shrink & fade!)
     this._drawCraters(ctx, world.craters, camera, theme);
 
-    // 4. Cast shadows
-    this._drawGroundShadows(ctx, world.city, camera, theme);
+    // Compute ground-plane visible world bounds ONCE per frame for O(visible) spatial sector culling!
+    const sc0 = camera.screenToPlane(0, 0, 0);
+    const sc1 = camera.screenToPlane(w, 0, 0);
+    const sc2 = camera.screenToPlane(w, h, 0);
+    const sc3 = camera.screenToPlane(0, h, 0);
+    const visPad = 48;
+    const visMinX = Math.min(sc0.x, sc1.x, sc2.x, sc3.x) - visPad;
+    const visMaxX = Math.max(sc0.x, sc1.x, sc2.x, sc3.x) + visPad;
+    const visMinY = Math.min(sc0.y, sc1.y, sc2.y, sc3.y) - visPad;
+    const visMaxY = Math.max(sc0.y, sc1.y, sc2.y, sc3.y) + visPad;
+
+    // 4. Cast shadows (O(visible) spatial sectors!)
+    this._drawGroundShadows(ctx, world.city, camera, theme, visMinX, visMaxX, visMinY, visMaxY);
 
     // 5. Ground shockwaves & seismic contour rings
     this._drawGroundWaves(ctx, world, weapons, camera, theme);
@@ -217,18 +228,17 @@ export class IsoRenderer {
     const xOut = vd.x >= 0 ? 1 : -1;
     const yOut = vd.y >= 0 ? 1 : -1;
     const blockGrid = world.blockGrid;
+    const skipTinyTrees = camera.zoom < 3.6;
     let blockDrawCount = 0;
 
-    const bldgList = world.city.buildingList;
-    for (let bi = 0; bi < bldgList.length; bi++) {
-      const bldg = bldgList[bi];
-
+    forEachSectorBuilding(world.city, visMinX, visMaxX, visMinY, visMaxY, (bldg) => {
       if (!bldg.fractured) {
+        if (skipTinyTrees && bldg.blueprint && bldg.blueprint.kind === 'tree') return;
         // Ultra-fast intact architectural proxy tiers!
         const bd = bldg.bounds;
         camera.proj(bd.cx, bd.cy, bd.cz);
         const pad = Math.max(bd.maxX - bd.minX, bd.maxY - bd.minY, bd.maxZ) * camera.zoom + 90;
-        if (camera.px < -pad || camera.px > w + pad || camera.py < -pad || camera.py > h + pad) continue;
+        if (camera.px < -pad || camera.px > w + pad || camera.py < -pad || camera.py > h + pad) return;
 
         const tiers = bldg.tiers;
         for (let ti = 0; ti < tiers.length; ti++) {
@@ -238,7 +248,7 @@ export class IsoRenderer {
           const tcz = (t.z0 + t.z1) * 0.5;
           pushDraw('proxy', camera.depth(tcx, tcy, tcz), t, 0, 0, 0);
         }
-        continue;
+        return;
       }
 
       // Fractured building: render visible exterior voxel blocks with integer-key occlusion culling
@@ -274,7 +284,7 @@ export class IsoRenderer {
         pushDraw('block', depth, b, sx + jitter, sy - jitter, sz);
         blockDrawCount++;
       }
-    }
+    });
 
     // Cohesive falling building sections (whole tipping towers/slabs!)
     const chunks = world.fallingChunks;
@@ -290,7 +300,7 @@ export class IsoRenderer {
         const cBlocks = ch.blocks;
         for (let k = 0; k < cBlocks.length; k++) {
           const cb = cBlocks[k];
-          if (!cb.alive || !cb.exterior) continue;
+          if (!cb.alive || (!cb.exterior && !ch.impacted)) continue;
           const wx = ch.x + m0 * cb.lx + m1 * cb.ly + m2 * cb.lz;
           const wy = ch.y + m3 * cb.lx + m4 * cb.ly + m5 * cb.lz;
           const wz = ch.z + m6 * cb.lx + m7 * cb.ly + m8 * cb.lz;
@@ -581,16 +591,26 @@ export class IsoRenderer {
       ctx.restore();
     }
 
-    // Multiple procedural Rivers + ONE batched frustum-culled ripple pass!
+    // Multiple procedural Rivers: draw crisp outer banks first, then merged water fill so river crossings join seamlessly!
     const riverList = city.rivers && city.rivers.length > 0 ? city.rivers : city.river && city.river.enabled ? [city.river] : [];
     for (let ri = 0; ri < riverList.length; ri++) {
       const rv = riverList[ri];
       const hw = rv.width * 0.5;
       const pos = rv.pos;
       if (rv.axis === 'x') {
-        this._fillQuad(ctx, camera, pos - hw, -S, pos + hw, S, 0, theme.water, theme.ink, 1.15);
+        this._fillQuad(ctx, camera, pos - hw, -S, pos + hw, S, 0, null, theme.ink, 1.8);
       } else {
-        this._fillQuad(ctx, camera, -S, pos - hw, S, pos + hw, 0, theme.water, theme.ink, 1.15);
+        this._fillQuad(ctx, camera, -S, pos - hw, S, pos + hw, 0, null, theme.ink, 1.8);
+      }
+    }
+    for (let ri = 0; ri < riverList.length; ri++) {
+      const rv = riverList[ri];
+      const hw = rv.width * 0.5;
+      const pos = rv.pos;
+      if (rv.axis === 'x') {
+        this._fillQuad(ctx, camera, pos - hw, -S, pos + hw, S, 0, theme.water, null, 0);
+      } else {
+        this._fillQuad(ctx, camera, -S, pos - hw, S, pos + hw, 0, theme.water, null, 0);
       }
     }
 
@@ -684,23 +704,23 @@ export class IsoRenderer {
     ctx.globalAlpha = 1;
   }
 
-  // Single-pass batched, frustum-culled ground shadows (ONE beginPath + ONE fill + zero allocations!)
-  _drawGroundShadows(ctx, city, camera, theme) {
+  // Single-pass batched, O(visible) sector-culled ground shadows (ONE beginPath + ONE fill + zero allocations!)
+  _drawGroundShadows(ctx, city, camera, theme, visMinX, visMaxX, visMinY, visMaxY) {
     ctx.fillStyle = theme.shadow;
     const sunDx = 0.42;
     const sunDy = 0.28;
     const limit = WORLD_HALF + 0.8;
     const w = camera.width;
     const h = camera.height;
-    const bldgList = city.buildingList;
+    const skipTreeShadows = camera.zoom < 6.0;
 
     ctx.beginPath();
-    for (let bi = 0; bi < bldgList.length; bi++) {
-      const bldg = bldgList[bi];
+    forEachSectorBuilding(city, visMinX, visMaxX, visMinY, visMaxY, (bldg) => {
+      if (skipTreeShadows && bldg.blueprint && bldg.blueprint.kind === 'tree') return;
       const bd = bldg.bounds;
       camera.proj(bd.cx + bd.maxZ * sunDx * 0.5, bd.cy + bd.maxZ * sunDy * 0.5, 0);
       const pad = (Math.max(bd.maxX - bd.minX, bd.maxY - bd.minY) + bd.maxZ * 0.6) * camera.zoom + 70;
-      if (camera.px < -pad || camera.px > w + pad || camera.py < -pad || camera.py > h + pad) continue;
+      if (camera.px < -pad || camera.px > w + pad || camera.py < -pad || camera.py > h + pad) return;
 
       if (!bldg.fractured) {
         const tiers = bldg.tiers;
@@ -736,7 +756,7 @@ export class IsoRenderer {
           ctx.closePath();
         }
       }
-    }
+    });
     ctx.fill();
   }
 

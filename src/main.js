@@ -180,20 +180,29 @@ function getZoneLabel(wx, wy) {
   if (city && city.rivers) {
     for (const rv of city.rivers) {
       const d = rv.axis === 'x' ? Math.abs(wx - rv.pos) : Math.abs(wy - rv.pos);
-      if (d <= rv.width * 0.85) return 'RIVER';
+      if (d <= rv.width * 0.9) return 'RIVER';
     }
   }
   const dist = Math.hypot(wx, wy);
-  if (dist < 24) return 'DOWNTOWN';
-  if (dist < 46) return 'TOWN';
-  return 'SUBURBS';
+  if (dist < 36) return 'DOWNTOWN';
+  if (dist < 74) return 'TOWN';
+  if (dist < 126) return 'SUBURBS';
+  return 'COUNTRYSIDE';
 }
 
-function renderMinimap() {
-  if (!minimapCtx || !world || !city) return;
-  const ctx = minimapCtx;
+const minimapBg = document.createElement('canvas');
+const minimapBgCtx = minimapBg.getContext('2d');
+let minimapCacheKey = '';
+
+function rebuildMinimapCache() {
+  if (!elMinimap || !world || !city) return;
   const W = elMinimap.width;
   const H = elMinimap.height;
+  if (minimapBg.width !== W || minimapBg.height !== H) {
+    minimapBg.width = W;
+    minimapBg.height = H;
+  }
+  const ctx = minimapBgCtx;
   const pad = 6;
   const span = WORLD_HALF * 2;
   const inner = W - pad * 2;
@@ -207,45 +216,50 @@ function renderMinimap() {
   ctx.fillStyle = dark ? '#14171f' : '#f3f2ec';
   ctx.fillRect(0, 0, W, H);
 
-  // Subtle suburban outer lawn tint + town/downtown zoning rings
-  ctx.fillStyle = dark ? '#18241d' : '#e6efe4';
+  // Concentric landscape zones: Countryside meadow -> Suburbs -> Town -> Downtown core
+  ctx.fillStyle = dark ? '#16251c' : '#ddeada';
   ctx.fillRect(pad, pad, inner, inner);
 
-  ctx.fillStyle = dark ? '#1a1e28' : '#f5f4ef';
+  ctx.fillStyle = dark ? '#18241d' : '#e8f0e6';
   ctx.beginPath();
-  ctx.arc(W * 0.5, H * 0.5, 46 * scale, 0, Math.PI * 2);
+  ctx.arc(W * 0.5, H * 0.5, 126 * scale, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.strokeStyle = dark ? 'rgba(229,231,235,0.12)' : 'rgba(22,23,26,0.12)';
+  ctx.fillStyle = dark ? '#1b1f29' : '#f4f3ed';
+  ctx.beginPath();
+  ctx.arc(W * 0.5, H * 0.5, 74 * scale, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = dark ? 'rgba(229,231,235,0.14)' : 'rgba(22,23,26,0.14)';
   ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.arc(W * 0.5, H * 0.5, 24 * scale, 0, Math.PI * 2);
+  ctx.arc(W * 0.5, H * 0.5, 36 * scale, 0, Math.PI * 2);
   ctx.stroke();
 
   // Parks & lawns
-  ctx.fillStyle = dark ? '#1f3326' : '#d5e5d2';
+  ctx.fillStyle = dark ? '#1f3326' : '#d2e4ce';
   for (let i = 0; i < city.parks.length; i++) {
     const p = city.parks[i];
     ctx.fillRect(
       toX(p.minX),
       toY(p.minY),
-      Math.max(1.5, (p.maxX - p.minX) * scale),
-      Math.max(1.5, (p.maxY - p.minY) * scale)
+      Math.max(1.2, (p.maxX - p.minX) * scale),
+      Math.max(1.2, (p.maxY - p.minY) * scale)
     );
   }
 
-  // Rivers
-  ctx.fillStyle = dark ? '#1d3244' : '#bfd6e6';
+  // 3 Grand Rivers
+  ctx.fillStyle = dark ? '#1d3244' : '#b8d3e6';
   for (let i = 0; i < city.rivers.length; i++) {
     const rv = city.rivers[i];
     if (rv.axis === 'x') {
-      ctx.fillRect(toX(rv.pos - rv.width * 0.5), pad, Math.max(3, rv.width * scale), inner);
+      ctx.fillRect(toX(rv.pos - rv.width * 0.5), pad, Math.max(2.5, rv.width * scale), inner);
     } else {
-      ctx.fillRect(pad, toY(rv.pos - rv.width * 0.5), inner, Math.max(3, rv.width * scale));
+      ctx.fillRect(pad, toY(rv.pos - rv.width * 0.5), inner, Math.max(2.5, rv.width * scale));
     }
   }
 
-  // Standing buildings
+  // Standing buildings (cached cleanly so live ticks cost ~0ms!)
   const bList = city.buildingList;
   for (let i = 0; i < bList.length; i++) {
     const b = bList[i];
@@ -263,11 +277,11 @@ function renderMinimap() {
     const bd = b.bounds;
     const bx = toX(bd.minX);
     const by = toY(bd.minY);
-    const bw = Math.max(1.8, (bd.maxX - bd.minX) * scale);
-    const bh = Math.max(1.8, (bd.maxY - bd.minY) * scale);
+    const bw = Math.max(1.4, (bd.maxX - bd.minX) * scale);
+    const bh = Math.max(1.4, (bd.maxY - bd.minY) * scale);
     if (b.isMegaTower) {
       ctx.fillStyle = dark ? '#5eead4' : '#0f766e';
-      ctx.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
+      ctx.fillRect(bx - 1.2, by - 1.2, bw + 2.4, bh + 2.4);
     } else if (b.blueprint && b.blueprint.kind === 'house') {
       ctx.fillStyle = dark ? '#64748b' : '#7b807c';
       ctx.fillRect(bx, by, bw, bh);
@@ -276,13 +290,37 @@ function renderMinimap() {
       ctx.fillRect(bx, by, bw, bh);
     }
   }
+}
 
-  // Moving boats on rivers
+function renderMinimap() {
+  if (!minimapCtx || !world || !city) return;
+  const key = `${city.seed}:${city.presetId}:${city.includeTaipei101}:${theme}:${world.destroyedBlocks}`;
+  if (key !== minimapCacheKey) {
+    minimapCacheKey = key;
+    rebuildMinimapCache();
+  }
+
+  const ctx = minimapCtx;
+  const W = elMinimap.width;
+  const H = elMinimap.height;
+  const pad = 6;
+  const span = WORLD_HALF * 2;
+  const inner = W - pad * 2;
+  const scale = inner / span;
+  const dark = theme === 'dark';
+
+  const toX = (wx) => pad + (wx + WORLD_HALF) * scale;
+  const toY = (wy) => pad + (wy + WORLD_HALF) * scale;
+
+  ctx.clearRect(0, 0, W, H);
+  ctx.drawImage(minimapBg, 0, 0);
+
+  // Moving boats on all 3 rivers
   ctx.fillStyle = dark ? '#f87171' : '#dc2626';
   for (let i = 0; i < city.boats.length; i++) {
     const bt = city.boats[i];
     if (!bt.alive) continue;
-    ctx.fillRect(toX(bt.x) - 1, toY(bt.y) - 1, 2.2, 2.2);
+    ctx.fillRect(toX(bt.x) - 0.9, toY(bt.y) - 0.9, 1.8, 1.8);
   }
 
   // Camera ground viewport quad (rotates live with Q/E!)
@@ -291,7 +329,7 @@ function renderMinimap() {
   const c2 = camera.screenToPlane(camera.width, camera.height, 0);
   const c3 = camera.screenToPlane(0, camera.height, 0);
   ctx.strokeStyle = dark ? '#f87171' : '#ef4444';
-  ctx.fillStyle = dark ? 'rgba(248,113,113,0.12)' : 'rgba(239,68,68,0.10)';
+  ctx.fillStyle = dark ? 'rgba(248,113,113,0.13)' : 'rgba(239,68,68,0.11)';
   ctx.lineWidth = 1.25;
   ctx.beginPath();
   ctx.moveTo(toX(c0.x), toY(c0.y));
@@ -307,7 +345,7 @@ function renderMinimap() {
   const cym = toY(camera.cy);
   ctx.fillStyle = dark ? '#f87171' : '#ef4444';
   ctx.beginPath();
-  ctx.arc(cxm, cym, 2.3, 0, Math.PI * 2);
+  ctx.arc(cxm, cym, 2.2, 0, Math.PI * 2);
   ctx.fill();
 
   if (elMinimapZone) {
@@ -684,7 +722,8 @@ function loop(now) {
   if (keys.has('a') || keys.has('arrowleft')) panX += 1;
   if (keys.has('d') || keys.has('arrowright')) panX -= 1;
   if (panX !== 0 || panY !== 0) {
-    camera.panByScreenDelta(panX * 620 * rawDt, panY * 620 * rawDt);
+    const panSpd = clamp(680 * (10 / Math.max(2, camera.zoom)), 560, 2200);
+    camera.panByScreenDelta(panX * panSpd * rawDt, panY * panSpd * rawDt);
     hoverDirty = true;
   }
 
