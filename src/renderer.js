@@ -59,17 +59,25 @@ const THEMES = {
   },
 };
 
+const _mixCache = new Map();
 function mixHex(hexA, hexB, t) {
   if (t <= 0.02) return hexA;
   if (t >= 0.99) return hexB;
+  const q = (t * 16 + 0.5) | 0;
+  const key = hexA + hexB + q;
+  const cached = _mixCache.get(key);
+  if (cached !== undefined) return cached;
+  const frac = q / 16;
   const a = parseInt(hexA.slice(1), 16);
   const b = parseInt(hexB.slice(1), 16);
   const ar = (a >> 16) & 255, ag = (a >> 8) & 255, ab = a & 255;
   const br = (b >> 16) & 255, bg = (b >> 8) & 255, bb = b & 255;
-  const r = Math.round(ar + (br - ar) * t);
-  const g = Math.round(ag + (bg - ag) * t);
-  const bl = Math.round(ab + (bb - ab) * t);
-  return `rgb(${r},${g},${bl})`;
+  const r = Math.round(ar + (br - ar) * frac);
+  const g = Math.round(ag + (bg - ag) * frac);
+  const bl = Math.round(ab + (bb - ab) * frac);
+  const out = `rgb(${r},${g},${bl})`;
+  if (_mixCache.size < 1024) _mixCache.set(key, out);
+  return out;
 }
 
 const CUBE_VERTS = [
@@ -173,13 +181,7 @@ export class IsoRenderer {
 
     this._drawDraftingGrid(ctx, camera, theme);
 
-    // 2. Megacity base plinth
-    this._drawCityBase(ctx, world.city, camera, theme);
-
-    // 3. Ground blast craters (with shrink & fade!)
-    this._drawCraters(ctx, world.craters, camera, theme);
-
-    // Compute ground-plane visible world bounds ONCE per frame for O(visible) spatial sector culling!
+    // Compute ground-plane visible world bounds ONCE per frame for O(visible) culling across island, shadows & buildings!
     const sc0 = camera.screenToPlane(0, 0, 0);
     const sc1 = camera.screenToPlane(w, 0, 0);
     const sc2 = camera.screenToPlane(w, h, 0);
@@ -189,6 +191,13 @@ export class IsoRenderer {
     const visMaxX = Math.max(sc0.x, sc1.x, sc2.x, sc3.x) + visPad;
     const visMinY = Math.min(sc0.y, sc1.y, sc2.y, sc3.y) - visPad;
     const visMaxY = Math.max(sc0.y, sc1.y, sc2.y, sc3.y) + visPad;
+
+    // 2. Megacity base plinth (frustum-culled parks, roads & river ripples!)
+    this._drawCityBase(ctx, world.city, camera, theme, visMinX, visMaxX, visMinY, visMaxY);
+
+    // 3. Ground blast craters & tectonic fault line fissures (with shrink & fade!)
+    this._drawCraters(ctx, world.craters, camera, theme);
+    this._drawFaults(ctx, weapons, camera, theme);
 
     // 4. Cast shadows (O(visible) spatial sectors!)
     this._drawGroundShadows(ctx, world.city, camera, theme, visMinX, visMaxX, visMinY, visMaxY);
@@ -424,6 +433,7 @@ export class IsoRenderer {
     this._drawSawOverlay(ctx, weapons, camera, theme);
     this._drawDrills(ctx, weapons, camera, theme);
     this._drawC4Overlay(ctx, weapons, camera, theme);
+    this._drawTethers(ctx, weapons, camera, theme);
     this._drawLaserOverlay(ctx, weapons, camera, theme);
     this._drawJetsOverlay(ctx, weapons, camera, theme);
     this._drawVortexOverlay(ctx, weapons, camera, theme);
@@ -501,7 +511,7 @@ export class IsoRenderer {
     ctx.stroke();
   }
 
-  _drawCityBase(ctx, city, camera, theme) {
+  _drawCityBase(ctx, city, camera, theme, visMinX, visMaxX, visMinY, visMaxY) {
     const S = WORLD_HALF + 1.0;
     const thick = 1.65;
     const w = camera.width;
@@ -551,23 +561,31 @@ export class IsoRenderer {
     ctx.save();
     ctx.clip();
 
-    // Frustum-culled suburban lawns & civic parks
-    const padPark = 14 * camera.zoom + 80;
+    // O(visible) AABB-culled suburban lawns, meadows & civic parks
+    const padPark = 16 * camera.zoom + 80;
     for (let i = 0; i < city.parks.length; i++) {
       const pk = city.parks[i];
+      if (pk.maxX < visMinX || pk.minX > visMaxX || pk.maxY < visMinY || pk.minY > visMaxY) continue;
       camera.proj((pk.minX + pk.maxX) * 0.5, (pk.minY + pk.maxY) * 0.5, 0);
       if (camera.px < -padPark || camera.px > w + padPark || camera.py < -padPark || camera.py > h + padPark) continue;
       this._fillQuad(ctx, camera, pk.minX, pk.minY, pk.maxX, pk.maxY, 0, theme.park, theme.inkSoft, 0.85);
     }
 
-    // Roads (batched road dashes in ONE stroke!)
+    // Frustum-culled Roads (batched dashes in ONE stroke!)
+    const rMinX = Math.max(-S, visMinX);
+    const rMaxX = Math.min(S, visMaxX);
+    const rMinY = Math.max(-S, visMinY);
+    const rMaxY = Math.min(S, visMaxY);
+
     for (let i = 0; i < city.roads.length; i++) {
       const r = city.roads[i];
       const hw = r.width * 0.5;
       if (r.axis === 'x') {
-        this._fillQuad(ctx, camera, r.pos - hw, -S, r.pos + hw, S, 0, theme.road, theme.inkSoft, 0.75);
+        if (r.pos + hw < visMinX || r.pos - hw > visMaxX) continue;
+        this._fillQuad(ctx, camera, r.pos - hw, rMinY, r.pos + hw, rMaxY, 0, theme.road, theme.inkSoft, 0.75);
       } else {
-        this._fillQuad(ctx, camera, -S, r.pos - hw, S, r.pos + hw, 0, theme.road, theme.inkSoft, 0.75);
+        if (r.pos + hw < visMinY || r.pos - hw > visMaxY) continue;
+        this._fillQuad(ctx, camera, rMinX, r.pos - hw, rMaxX, r.pos + hw, 0, theme.road, theme.inkSoft, 0.75);
       }
     }
 
@@ -580,11 +598,13 @@ export class IsoRenderer {
       for (let i = 0; i < city.roads.length; i++) {
         const r = city.roads[i];
         if (r.axis === 'x') {
-          camera.proj(r.pos, -S, 0); ctx.moveTo(camera.px, camera.py);
-          camera.proj(r.pos, S, 0); ctx.lineTo(camera.px, camera.py);
+          if (r.pos < visMinX || r.pos > visMaxX) continue;
+          camera.proj(r.pos, rMinY, 0); ctx.moveTo(camera.px, camera.py);
+          camera.proj(r.pos, rMaxY, 0); ctx.lineTo(camera.px, camera.py);
         } else {
-          camera.proj(-S, r.pos, 0); ctx.moveTo(camera.px, camera.py);
-          camera.proj(S, r.pos, 0); ctx.lineTo(camera.px, camera.py);
+          if (r.pos < visMinY || r.pos > visMaxY) continue;
+          camera.proj(rMinX, r.pos, 0); ctx.moveTo(camera.px, camera.py);
+          camera.proj(rMaxX, r.pos, 0); ctx.lineTo(camera.px, camera.py);
         }
       }
       ctx.stroke();
@@ -598,9 +618,11 @@ export class IsoRenderer {
       const hw = rv.width * 0.5;
       const pos = rv.pos;
       if (rv.axis === 'x') {
-        this._fillQuad(ctx, camera, pos - hw, -S, pos + hw, S, 0, null, theme.ink, 1.8);
+        if (pos + hw < visMinX || pos - hw > visMaxX) continue;
+        this._fillQuad(ctx, camera, pos - hw, rMinY, pos + hw, rMaxY, 0, null, theme.ink, 1.8);
       } else {
-        this._fillQuad(ctx, camera, -S, pos - hw, S, pos + hw, 0, null, theme.ink, 1.8);
+        if (pos + hw < visMinY || pos - hw > visMaxY) continue;
+        this._fillQuad(ctx, camera, rMinX, pos - hw, rMaxX, pos + hw, 0, null, theme.ink, 1.8);
       }
     }
     for (let ri = 0; ri < riverList.length; ri++) {
@@ -608,21 +630,28 @@ export class IsoRenderer {
       const hw = rv.width * 0.5;
       const pos = rv.pos;
       if (rv.axis === 'x') {
-        this._fillQuad(ctx, camera, pos - hw, -S, pos + hw, S, 0, theme.water, null, 0);
+        if (pos + hw < visMinX || pos - hw > visMaxX) continue;
+        this._fillQuad(ctx, camera, pos - hw, rMinY, pos + hw, rMaxY, 0, theme.water, null, 0);
       } else {
-        this._fillQuad(ctx, camera, -S, pos - hw, S, pos + hw, 0, theme.water, null, 0);
+        if (pos + hw < visMinY || pos - hw > visMaxY) continue;
+        this._fillQuad(ctx, camera, rMinX, pos - hw, rMaxX, pos + hw, 0, theme.water, null, 0);
       }
     }
 
-    if (riverList.length > 0) {
+    // Clamped visible-only river ripples (cuts 675 ripple loops down to ~35!)
+    if (riverList.length > 0 && camera.zoom > 3.2) {
       ctx.strokeStyle = theme.waterRipple;
       ctx.lineWidth = 1;
       ctx.beginPath();
       for (let ri = 0; ri < riverList.length; ri++) {
         const rv = riverList[ri];
         const pos = rv.pos;
+        const hw = rv.width * 0.5;
         if (rv.axis === 'x') {
-          for (let y = -S + 1.5; y < S; y += 3.2) {
+          if (pos + hw < visMinX || pos - hw > visMaxX) continue;
+          const yStart = Math.max(-S + 1.5, Math.floor(visMinY / 3.2) * 3.2);
+          const yEnd = Math.min(S, visMaxY);
+          for (let y = yStart; y < yEnd; y += 3.2) {
             const shift = Math.sin(this.time * 1.6 + y) * 0.28;
             camera.proj(pos - 0.65 + shift, y, 0);
             if (camera.px < -40 || camera.px > w + 40 || camera.py < -40 || camera.py > h + 40) continue;
@@ -631,7 +660,10 @@ export class IsoRenderer {
             ctx.lineTo(camera.px, camera.py);
           }
         } else {
-          for (let x = -S + 1.5; x < S; x += 3.2) {
+          if (pos + hw < visMinY || pos - hw > visMaxY) continue;
+          const xStart = Math.max(-S + 1.5, Math.floor(visMinX / 3.2) * 3.2);
+          const xEnd = Math.min(S, visMaxX);
+          for (let x = xStart; x < xEnd; x += 3.2) {
             const shift = Math.sin(this.time * 1.6 + x) * 0.28;
             camera.proj(x, pos - 0.65 + shift, 0);
             if (camera.px < -40 || camera.px > w + 40 || camera.py < -40 || camera.py > h + 40) continue;
@@ -1945,6 +1977,206 @@ export class IsoRenderer {
     }
   }
 
+  // Tectonic ground fissures ripping along user-drawn Fault Lines!
+  _drawFaults(ctx, weapons, camera, theme) {
+    if (!weapons.faults || weapons.faults.length === 0) return;
+    const zoomScale = clamp(camera.zoom / 11, 0.65, 1.55);
+
+    ctx.save();
+    for (let i = 0; i < weapons.faults.length; i++) {
+      const f = weapons.faults[i];
+      if (!f.crackPts || f.crackPts.length < 2) continue;
+      const alpha = f.alpha;
+      if (alpha <= 0.02) continue;
+      const ripping = f.headDist < f.totalLen - 0.1;
+
+      // Build screen polyline up to f.headDist
+      const pts = f.crackPts;
+      let headX = pts[0].x;
+      let headY = pts[0].y;
+
+      const traceFissure = () => {
+        ctx.beginPath();
+        camera.proj(pts[0].x, pts[0].y, 0.03);
+        ctx.moveTo(camera.px, camera.py);
+        for (let k = 1; k < pts.length; k++) {
+          const prev = pts[k - 1];
+          const cur = pts[k];
+          if (cur.cum <= f.headDist) {
+            camera.proj(cur.x, cur.y, 0.03);
+            ctx.lineTo(camera.px, camera.py);
+            headX = cur.x;
+            headY = cur.y;
+          } else {
+            const span = Math.max(0.001, cur.cum - prev.cum);
+            const u = clamp((f.headDist - prev.cum) / span, 0, 1);
+            headX = prev.x + (cur.x - prev.x) * u;
+            headY = prev.y + (cur.y - prev.y) * u;
+            camera.proj(headX, headY, 0.03);
+            ctx.lineTo(camera.px, camera.py);
+            break;
+          }
+        }
+      };
+
+      // Wide outer ground fracture shadow/bevel
+      ctx.globalAlpha = alpha * 0.32;
+      ctx.strokeStyle = theme.craterFill;
+      ctx.lineWidth = 9.0 * zoomScale * alpha;
+      traceFissure();
+      ctx.stroke();
+
+      // Deep architectural ink rift trench
+      ctx.globalAlpha = alpha * 0.94;
+      ctx.strokeStyle = theme.ink;
+      ctx.lineWidth = 4.2 * zoomScale * (0.45 + 0.55 * alpha);
+      traceFissure();
+      ctx.stroke();
+
+      // Short branching seismic micro-cracks at alternating vertices
+      ctx.globalAlpha = alpha * 0.65;
+      ctx.lineWidth = 1.2 * zoomScale;
+      ctx.beginPath();
+      for (let k = 1; k < pts.length - 1; k += 2) {
+        if (pts[k].cum > f.headDist) break;
+        const p = pts[k];
+        const prev = pts[k - 1];
+        const dx = p.x - prev.x;
+        const dy = p.y - prev.y;
+        const d = Math.max(0.01, Math.hypot(dx, dy));
+        const side = (k % 4 === 1) ? 1 : -1;
+        const bx = p.x + (-dy / d * side * 1.35 + dx / d * 0.5);
+        const by = p.y + (dx / d * side * 1.35 + dy / d * 0.5);
+        camera.proj(p.x, p.y, 0.03);
+        ctx.moveTo(camera.px, camera.py);
+        camera.proj(bx, by, 0.03);
+        ctx.lineTo(camera.px, camera.py);
+      }
+      ctx.stroke();
+
+      // Glowing vermilion seismic core seam while actively ripping (or hot for 1.8s)
+      const glow = ripping ? 1 : clamp(1 - (f.age - f.totalLen / Math.max(1, f.speed)) / 1.8, 0, 1);
+      if (glow > 0.03) {
+        ctx.globalAlpha = glow * alpha * 0.92;
+        ctx.strokeStyle = theme.vermilion;
+        ctx.lineWidth = 1.8 * zoomScale;
+        traceFissure();
+        ctx.stroke();
+      }
+
+      // Live ripping spark head at the advancing fault tip
+      if (ripping) {
+        camera.proj(headX, headY, 0.08);
+        ctx.globalAlpha = 0.95;
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = theme.vermilion;
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        ctx.arc(camera.px, camera.py, (5.5 + Math.sin(this.time * 48) * 1.6) * zoomScale, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  // Hydraulic Domino Tether steel demolition cables pulling buildings head-on into each other!
+  _drawTethers(ctx, weapons, camera, theme) {
+    if (!weapons.tethers || weapons.tethers.length === 0) return;
+
+    ctx.save();
+    for (let i = 0; i < weapons.tethers.length; i++) {
+      const t = weapons.tethers[i];
+      const pA = camera.project(t.ax, t.ay, t.az);
+      const pB = camera.project(t.bx, t.by, t.bz);
+      const dx = pB.x - pA.x;
+      const dy = pB.y - pA.y;
+      const dist = Math.max(1, Math.hypot(dx, dy));
+      const ux = dx / dist;
+      const uy = dy / dist;
+      const px = -uy;
+      const py = ux;
+
+      if (!t.snapped) {
+        // High-frequency tension vibration as hydraulic winch ramps to peak load
+        const vib = Math.sin(this.time * 95 + i * 2.1) * (0.6 + t.tension * 3.0);
+        const midX = (pA.x + pB.x) * 0.5 + px * vib;
+        const midY = (pA.y + pB.y) * 0.5 + py * vib;
+
+        // Crisp dark steel cable backing
+        ctx.strokeStyle = theme.ink;
+        ctx.lineWidth = 3.2 + t.tension * 1.2;
+        ctx.beginPath();
+        ctx.moveTo(pA.x, pA.y);
+        ctx.quadraticCurveTo(midX, midY, pB.x, pB.y);
+        ctx.stroke();
+
+        // Vermilion high-stress inner wire
+        ctx.strokeStyle = theme.vermilion;
+        ctx.lineWidth = 1.5 + t.tension * 0.9;
+        ctx.beginPath();
+        ctx.moveTo(pA.x, pA.y);
+        ctx.quadraticCurveTo(midX, midY, pB.x, pB.y);
+        ctx.stroke();
+
+        // Inward-marching winch chevrons showing pull toward midpoint
+        const pulse = (this.time * 2.6) % 1;
+        ctx.strokeStyle = theme.vermilion;
+        ctx.lineWidth = 1.6;
+        for (const side of [-1, 1]) {
+          const frac = side === -1 ? 0.18 + pulse * 0.28 : 0.82 - pulse * 0.28;
+          const cx = pA.x + dx * frac + px * vib * (1 - Math.abs(frac - 0.5) * 2);
+          const cy = pA.y + dy * frac + py * vib * (1 - Math.abs(frac - 0.5) * 2);
+          const dir = side === -1 ? 1 : -1;
+          const ax = ux * dir;
+          const ay = uy * dir;
+          ctx.beginPath();
+          ctx.moveTo(cx - ax * 5 + px * 5, cy - ay * 5 + py * 5);
+          ctx.lineTo(cx + ax * 4, cy + ay * 4);
+          ctx.lineTo(cx - ax * 5 - px * 5, cy - ay * 5 - py * 5);
+          ctx.stroke();
+        }
+
+        // Architectural anchor clamp rings at A and B
+        for (const pt of [pA, pB]) {
+          ctx.fillStyle = theme.bg;
+          ctx.strokeStyle = theme.ink;
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 6.2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.fillStyle = theme.vermilion;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 2.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else {
+        // Snapped cable halves whipping back toward anchors A and B!
+        const u = clamp(t.snapAge / 0.55, 0, 1);
+        const alpha = 1 - u;
+        const reach = (1 - u) * 0.44;
+        const whip = Math.sin(u * 26) * (1 - u) * 14;
+
+        ctx.globalAlpha = alpha;
+        ctx.strokeStyle = theme.ink;
+        ctx.lineWidth = 2.2 * alpha + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(pA.x, pA.y);
+        ctx.quadraticCurveTo(pA.x + dx * reach * 0.55 + px * whip, pA.y + dy * reach * 0.55 + py * whip, pA.x + dx * reach, pA.y + dy * reach);
+        ctx.moveTo(pB.x, pB.y);
+        ctx.quadraticCurveTo(pB.x - dx * reach * 0.55 - px * whip, pB.y - dy * reach * 0.55 - py * whip, pB.x - dx * reach, pB.y - dy * reach);
+        ctx.stroke();
+
+        ctx.strokeStyle = theme.vermilion;
+        ctx.lineWidth = 1.2 * alpha + 0.3;
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
   // Live Hold-to-Aim & Head-On Trajectory Preview System!
   _drawAimPreview(ctx, weapons, camera, theme, groundPass) {
     const hover = weapons.hover;
@@ -1953,8 +2185,45 @@ export class IsoRenderer {
     const target = weapons.aiming ? weapons.aimCurrent : hover;
     if (!target) return;
 
-    // Ground-pass draws flat blast radius contour ring under buildings
+    // Ground-pass draws flat blast radius contour ring & freehand Fault Line path preview under buildings
     if (groundPass) {
+      if (w.mode === 'draw-path') {
+        const draft = weapons.faultDraft;
+        if (weapons.aiming && draft && draft.length >= 2) {
+          ctx.save();
+          ctx.strokeStyle = theme.vermilion;
+          ctx.lineWidth = 2.8;
+          ctx.setLineDash([7, 4]);
+          ctx.beginPath();
+          for (let i = 0; i < draft.length; i++) {
+            camera.proj(draft[i].x, draft[i].y, 0.08);
+            if (i === 0) ctx.moveTo(camera.px, camera.py);
+            else ctx.lineTo(camera.px, camera.py);
+          }
+          camera.proj(target.x, target.y, 0.08);
+          ctx.lineTo(camera.px, camera.py);
+          ctx.stroke();
+
+          ctx.setLineDash([]);
+          ctx.fillStyle = theme.vermilion;
+          for (let i = 0; i < draft.length; i++) {
+            camera.proj(draft[i].x, draft[i].y, 0.08);
+            ctx.beginPath();
+            ctx.arc(camera.px, camera.py, 2.6, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        } else if (hover) {
+          ctx.save();
+          ctx.strokeStyle = theme.inkSoft;
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash([4, 4]);
+          this._strokeIsoCircle(ctx, camera, hover.x, hover.y, 0.06, 1.8, 20);
+          ctx.restore();
+        }
+        return;
+      }
+
       if (w.mode === 'aim-point' || w.id === 'laser' || w.id === 'autocannon') {
         ctx.save();
         ctx.strokeStyle = weapons.aiming ? theme.vermilion : theme.inkSoft;
@@ -1974,8 +2243,63 @@ export class IsoRenderer {
       return;
     }
 
-    // Foreground-pass draws crisp aiming trajectories, head-on laser sightlines & release lock-on reticles!
+    // Foreground-pass draws crisp aiming trajectories, head-on laser sightlines, Tether cables & lock-on reticles!
     ctx.save();
+
+    if (w.mode === 'tether' && weapons.aiming && weapons.aimStart) {
+      const pA = camera.project(weapons.aimStart.x, weapons.aimStart.y, Math.max(0.5, weapons.aimStart.z));
+      const pB = camera.project(target.x, target.y, Math.max(0.5, target.z));
+      const dx = pB.x - pA.x;
+      const dy = pB.y - pA.y;
+      const dist = Math.max(1, Math.hypot(dx, dy));
+      const ux = dx / dist;
+      const uy = dy / dist;
+      const px = -uy;
+      const py = ux;
+
+      // Dashed tension preview cable
+      ctx.strokeStyle = theme.vermilion;
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([7, 4]);
+      ctx.beginPath();
+      ctx.moveTo(pA.x, pA.y);
+      ctx.lineTo(pB.x, pB.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Inward pull chevrons showing both anchored buildings will slam together
+      if (dist > 28) {
+        ctx.lineWidth = 1.6;
+        for (const frac of [0.34, 0.66]) {
+          const cx = pA.x + dx * frac;
+          const cy = pA.y + dy * frac;
+          const dir = frac < 0.5 ? 1 : -1;
+          ctx.beginPath();
+          ctx.moveTo(cx - ux * dir * 5 + px * 5, cy - uy * dir * 5 + py * 5);
+          ctx.lineTo(cx + ux * dir * 4, cy + uy * dir * 4);
+          ctx.lineTo(cx - ux * dir * 5 - px * 5, cy - uy * dir * 5 - py * 5);
+          ctx.stroke();
+        }
+      }
+
+      // Anchor A & Anchor B target rings
+      for (const pt of [pA, pB]) {
+        ctx.fillStyle = theme.bg;
+        ctx.strokeStyle = theme.vermilion;
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 7.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = theme.vermilion;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 2.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+      return;
+    }
 
     if (w.mode === 'aim-dir' && weapons.aiming && weapons.aimStart) {
       const vec = weapons.computeHeadOnVector(weapons.aimStart, weapons.aimCurrent);
@@ -2074,7 +2398,7 @@ export class IsoRenderer {
 
     // Crisp minimalist targeting reticle
     const pt = camera.project(target.x, target.y, target.z);
-    const activeRed = weapons.aiming || w.id === 'nuke' || w.id === 'laser' || w.id === 'c4' || w.id === 'railgun';
+    const activeRed = weapons.aiming || w.id === 'nuke' || w.id === 'laser' || w.id === 'c4' || w.id === 'railgun' || w.id === 'tether' || w.id === 'fault';
     const col = activeRed ? theme.vermilion : theme.ink;
     ctx.strokeStyle = col;
     ctx.lineWidth = weapons.aiming ? 1.75 : 1.3;

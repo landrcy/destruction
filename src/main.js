@@ -56,7 +56,7 @@ const elMinimap = document.getElementById('minimap-canvas');
 const minimapCtx = elMinimap ? elMinimap.getContext('2d') : null;
 const elMinimapZone = document.getElementById('minimap-zone');
 
-// Crisp minimalist architectural line-art icons for all 15 weapons
+// Crisp minimalist architectural line-art icons for all 17 weapons
 const WEAPON_ICONS = {
   railgun: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h16"/><path d="M14 8l6 4-6 4"/><path d="M6 8v8M10 9v6"/></svg>`,
   rockets: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16l9-9 5-1-1 5-9 9-4-4z"/><path d="M9 11l4 4"/><path d="M3 21l3-3"/></svg>`,
@@ -73,6 +73,8 @@ const WEAPON_ICONS = {
   carpet: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 12-8-3-8 3 8-12z"/><path d="M9 19v2M12 18v3M15 19v2"/></svg>`,
   vortex: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2.2" fill="currentColor"/><ellipse cx="12" cy="12" rx="9" ry="4" transform="rotate(-22 12 12)"/><ellipse cx="12" cy="12" rx="6.5" ry="2.8" transform="rotate(28 12 12)"/></svg>`,
   nuke: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M5 10a7 4.5 0 0 1 14 0c0 1.8-2.2 3-5 3.3V19h-4v-5.7C7.2 13 5 11.8 5 10z"/><path d="M6 20h12"/></svg>`,
+  tether: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="2.6"/><circle cx="19" cy="12" r="2.6"/><path d="M7.6 12h8.8"/><path d="M10.5 9.5L8 12l2.5 2.5M13.5 9.5L16 12l-2.5 2.5"/></svg>`,
+  fault: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4.5-6.5L7 11l5.5-5L11 3.5 20 4"/><path d="M4 13l3 1M17 11l3 1.5"/></svg>`,
 };
 
 function setPanMode(next) {
@@ -85,6 +87,7 @@ function setPanMode(next) {
   }
   if (panMode && weapons) {
     weapons.aiming = false;
+    weapons.faultDraft = [];
     weapons.laser.active = false;
     weapons.saw.active = false;
     weapons.cannon.active = false;
@@ -586,7 +589,7 @@ canvas.addEventListener('pointerdown', (e) => {
 
   if (e.button === 0) {
     if (rewindToggled) stopRewindMode();
-    const hit = camera.raycast(pt.x, pt.y, world.city.buildingList);
+    const hit = camera.raycast(pt.x, pt.y, world.city);
     weapons.onPointerMove(hit);
     weapons.onPointerDown(hit);
   }
@@ -638,7 +641,7 @@ function handlePointerEnd(e) {
   if (panMode) return;
   if (activePointers.size === 0) {
     const pt = getCanvasCoords(e);
-    const hit = camera.raycast(pt.x, pt.y, world.city.buildingList);
+    const hit = camera.raycast(pt.x, pt.y, world.city);
     weapons.onPointerUp(hit);
   }
 }
@@ -754,10 +757,10 @@ function loop(now) {
 
   camera.update(rawDt);
 
-  // At most 1 hover raycast per frame!
+  // At most 1 hover raycast per frame (spatial-sector accelerated!)
   if (hoverDirty && hoverScreenX !== null && !isPanning && !panMode) {
     hoverDirty = false;
-    const hit = camera.raycast(hoverScreenX, hoverScreenY, world.city.buildingList);
+    const hit = camera.raycast(hoverScreenX, hoverScreenY, world.city);
     weapons.onPointerMove(hit);
   }
 

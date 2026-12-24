@@ -378,6 +378,40 @@ export class SoundEngine {
     src.stop(now + 1.9);
   }
 
+  playTether(snap = false) {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    if (snap) {
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(980, now);
+      osc.frequency.exponentialRampToValueAtTime(110, now + 0.16);
+      g.gain.setValueAtTime(0.32, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(now);
+      osc.stop(now + 0.2);
+    } else {
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(140, now);
+      osc.frequency.exponentialRampToValueAtTime(420, now + 0.52);
+      const f = this.ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.frequency.setValueAtTime(520, now);
+      f.Q.value = 4.0;
+      g.gain.setValueAtTime(0.02, now);
+      g.gain.linearRampToValueAtTime(0.18, now + 0.42);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.56);
+      osc.connect(f);
+      f.connect(g);
+      g.connect(this.master);
+      osc.start(now);
+      osc.stop(now + 0.58);
+    }
+  }
+
   playVortex() {
     if (this.muted || !this.ctx) return;
     const now = this.ctx.currentTime;

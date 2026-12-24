@@ -1,6 +1,6 @@
 // Lazy-Fracture Structural Collapse Engine, Cohesive Falling Chunks, 3D Debris Collisions & Sparse Rewind
 import { clamp } from './math.js';
-import { WORLD_HALF, materializeBuildingBlocks } from './city.js';
+import { WORLD_HALF, SECTOR_SIZE, forEachSectorBuilding, materializeBuildingBlocks } from './city.js';
 
 const GRAVITY = 25.0;
 const MAX_ACTIVE_DEBRIS = 175;
@@ -170,7 +170,17 @@ export class DestructionWorld {
     const existing = this.blockGrid.get(packGridKey(gx, gy, gz));
     if (existing && existing.alive) return existing;
 
-    const list = this.city.buildingList;
+    // Query ONLY the single 32x32 spatial sector containing (x, y) -> O(8) instead of O(1,100)!
+    let list;
+    if (this.city.sectors) {
+      const sx = Math.floor(x / SECTOR_SIZE);
+      const sy = Math.floor(y / SECTOR_SIZE);
+      list = this.city.sectors.get(((sx + 32) << 6) | ((sy + 32) & 63));
+      if (!list) return null;
+    } else {
+      list = this.city.buildingList;
+    }
+
     for (let i = 0; i < list.length; i++) {
       const bldg = list[i];
       if (bldg.fractured) continue;
@@ -601,11 +611,9 @@ export class DestructionWorld {
 
     this.spawnBlastVFX(ex, ey, ez, radius, opts.fireball !== false);
 
-    // O(buildings) AABB filter -> lazily fracture ONLY touched buildings!
-    const list = this.city.buildingList;
-    for (let bi = 0; bi < list.length; bi++) {
-      const bldg = list[bi];
-      if (!this.buildingIntersectsSphere(bldg, ex, ey, ez, checkR + 0.6)) continue;
+    // Spatial-sector AABB filter -> O(touched buildings) instead of O(all 1,100 buildings)!
+    forEachSectorBuilding(this.city, ex - checkR - 1, ex + checkR + 1, ey - checkR - 1, ey + checkR + 1, (bldg) => {
+      if (!this.buildingIntersectsSphere(bldg, ex, ey, ez, checkR + 0.6)) return;
 
       this.ensureFractured(bldg);
       const blocks = bldg.blocks;
@@ -653,7 +661,7 @@ export class DestructionWorld {
           }
         }
       }
-    }
+    });
 
     for (let i = 0; i < hitBlocks.length; i++) {
       const h = hitBlocks[i];
@@ -2104,11 +2112,18 @@ export class DestructionWorld {
         const nx = car.axis === 'x' ? car.x : car.x + step;
         const ny = car.axis === 'x' ? car.y + step : car.y;
         let blocked = false;
-        for (let j = 0; j < this.rubble.length; j += 2) {
-          const r = this.rubble[j];
-          if (r.scale > 0.3 && Math.abs(r.x - nx) < 0.72 && Math.abs(r.y - ny) < 0.72) {
-            blocked = true;
-            break;
+        if (this.rubble.length > 0 && this._rubbleGrid.size > 0) {
+          const rcx = Math.floor(nx / 1.3);
+          const rcy = Math.floor(ny / 1.3);
+          const bucket = this._rubbleGrid.get(packCell2D(rcx, rcy));
+          if (bucket) {
+            for (let j = 0; j < bucket.length; j++) {
+              const r = this.rubble[bucket[j]];
+              if (r && r.scale > 0.3 && Math.abs(r.x - nx) < 0.72 && Math.abs(r.y - ny) < 0.72) {
+                blocked = true;
+                break;
+              }
+            }
           }
         }
         if (!blocked) {
@@ -2206,20 +2221,24 @@ export class DestructionWorld {
       if (s.r >= s.maxR) this.shockwaves.splice(i, 1);
     }
 
-    // 8. Record sparse flat rewind snapshot ONLY when something is fractured or moving!
+    // 8. Record sparse flat rewind snapshot ONLY when real motion or destruction is happening
+    // (Fixes both idle GC lag AND prevents standing still from overwriting the 16-second rewind tape!)
     this.historyAccum += dt;
     if (this.historyAccum >= HISTORY_STEP) {
       this.historyAccum -= HISTORY_STEP;
+      const changed =
+        this.destroyedBlocks !== (this._lastSnapDestroyed || 0) ||
+        Math.abs(this.damageValue - (this._lastSnapDamage || 0)) > 1;
       const active =
+        changed ||
         anyBuildingActive ||
-        this.fracturedBuildings.size > 0 ||
         this.fallingChunks.length > 0 ||
         this.debris.length > 0 ||
-        this.rubble.length > 0 ||
-        this.craters.length > 0 ||
         this.particles.length > 0 ||
         this.shockwaves.length > 0;
       if (active) {
+        this._lastSnapDestroyed = this.destroyedBlocks;
+        this._lastSnapDamage = this.damageValue;
         this.captureSnapshot();
       }
     }

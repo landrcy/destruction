@@ -194,8 +194,8 @@ export class IsoCamera {
     return { x: wx, y: wy, z: planeZ };
   }
 
-  // Exact orthographic 3D raycast against intact proxy tiers AND materialized blocks of fractured buildings!
-  raycast(sx, sy, buildingList) {
+  // Zero-alloc orthographic 3D raycast with spatial-sector acceleration (O(visible ray) instead of O(all buildings)!)
+  raycast(sx, sy, cityOrList) {
     const ground = this.screenToPlane(sx, sy, 0);
     const vd = this.viewDir();
     const ox = ground.x + vd.x * 130;
@@ -212,57 +212,57 @@ export class IsoCamera {
     let bestT = Infinity;
     let hitBlock = null;
     let hitBuilding = null;
-    let hitNormal = { x: 0, y: 0, z: 1 };
+    let hitNx = 0, hitNy = 0, hitNz = 1;
+    let _tEnter = 0, _tminX = 0, _tminY = 0, _tminZ = 0;
 
     const testBox = (minX, maxX, minY, maxY, minZ, maxZ) => {
       const tx1 = (minX - ox) * invX;
       const tx2 = (maxX - ox) * invX;
-      const tminX = Math.min(tx1, tx2);
-      const tmaxX = Math.max(tx1, tx2);
+      const tminX = tx1 < tx2 ? tx1 : tx2;
+      const tmaxX = tx1 > tx2 ? tx1 : tx2;
 
       const ty1 = (minY - oy) * invY;
       const ty2 = (maxY - oy) * invY;
-      const tminY = Math.min(ty1, ty2);
-      const tmaxY = Math.max(ty1, ty2);
+      const tminY = ty1 < ty2 ? ty1 : ty2;
+      const tmaxY = ty1 > ty2 ? ty1 : ty2;
 
       const tz1 = (minZ - oz) * invZ;
       const tz2 = (maxZ - oz) * invZ;
-      const tminZ = Math.min(tz1, tz2);
-      const tmaxZ = Math.max(tz1, tz2);
+      const tminZ = tz1 < tz2 ? tz1 : tz2;
+      const tmaxZ = tz1 > tz2 ? tz1 : tz2;
 
-      const tEnter = Math.max(tminX, tminY, tminZ);
-      const tExit = Math.min(tmaxX, tmaxY, tmaxZ);
+      const tEnter = tminX > tminY ? (tminX > tminZ ? tminX : tminZ) : (tminY > tminZ ? tminY : tminZ);
+      const tExit = tmaxX < tmaxY ? (tmaxX < tmaxZ ? tmaxX : tmaxZ) : (tmaxY < tmaxZ ? tmaxY : tmaxZ);
       if (tExit >= tEnter && tExit >= 0 && tEnter < bestT) {
-        return { tEnter, tminX, tminY, tminZ };
+        _tEnter = tEnter;
+        _tminX = tminX;
+        _tminY = tminY;
+        _tminZ = tminZ;
+        return true;
       }
-      return null;
+      return false;
     };
 
-    for (let bi = 0; bi < buildingList.length; bi++) {
-      const bldg = buildingList[bi];
+    const testBuilding = (bldg) => {
       const bd = bldg.bounds;
-      // Fast building-level AABB reject!
       if (!testBox(bd.minX - 1, bd.maxX + 1, bd.minY - 1, bd.maxY + 1, bd.minZ - 1, bd.maxZ + 1)) {
-        continue;
+        return;
       }
 
       if (!bldg.fractured) {
-        // Ultra-fast intact proxy tier raycast!
         const tiers = bldg.tiers;
         for (let ti = 0; ti < tiers.length; ti++) {
           const t = tiers[ti];
-          const res = testBox(t.x0, t.x1, t.y0, t.y1, t.z0, t.z1);
-          if (res) {
-            bestT = res.tEnter;
+          if (testBox(t.x0, t.x1, t.y0, t.y1, t.z0, t.z1)) {
+            bestT = _tEnter;
             hitBlock = null;
             hitBuilding = bldg;
-            if (res.tEnter === res.tminZ) hitNormal = { x: 0, y: 0, z: dz < 0 ? 1 : -1 };
-            else if (res.tEnter === res.tminX) hitNormal = { x: dx < 0 ? 1 : -1, y: 0, z: 0 };
-            else hitNormal = { x: 0, y: dy < 0 ? 1 : -1, z: 0 };
+            if (_tEnter === _tminZ) { hitNx = 0; hitNy = 0; hitNz = dz < 0 ? 1 : -1; }
+            else if (_tEnter === _tminX) { hitNx = dx < 0 ? 1 : -1; hitNy = 0; hitNz = 0; }
+            else { hitNx = 0; hitNy = dy < 0 ? 1 : -1; hitNz = 0; }
           }
         }
       } else {
-        // Precise voxel raycast on fractured buildings
         const blocks = bldg.blocks;
         for (let i = 0; i < blocks.length; i++) {
           const b = blocks[i];
@@ -270,20 +270,53 @@ export class IsoCamera {
           const bx = b.x + (b.sagX || 0);
           const by = b.y + (b.sagY || 0);
           const bz = b.z + (b.sagZ || 0);
-          const res = testBox(
+          if (testBox(
             bx - b.w * 0.5, bx + b.w * 0.5,
             by - b.d * 0.5, by + b.d * 0.5,
             bz, bz + b.h
-          );
-          if (res) {
-            bestT = res.tEnter;
+          )) {
+            bestT = _tEnter;
             hitBlock = b;
             hitBuilding = bldg;
-            if (res.tEnter === res.tminZ) hitNormal = { x: 0, y: 0, z: dz < 0 ? 1 : -1 };
-            else if (res.tEnter === res.tminX) hitNormal = { x: dx < 0 ? 1 : -1, y: 0, z: 0 };
-            else hitNormal = { x: 0, y: dy < 0 ? 1 : -1, z: 0 };
+            if (_tEnter === _tminZ) { hitNx = 0; hitNy = 0; hitNz = dz < 0 ? 1 : -1; }
+            else if (_tEnter === _tminX) { hitNx = dx < 0 ? 1 : -1; hitNy = 0; hitNz = 0; }
+            else { hitNx = 0; hitNy = dy < 0 ? 1 : -1; hitNz = 0; }
           }
         }
+      }
+    };
+
+    if (cityOrList && cityOrList.sectors) {
+      // Only test sectors overlapping the ray footprint from z=0 up to z=45 (40x faster on huge 360x360 world!)
+      const topScale = 45 / Math.max(0.2, vd.z);
+      const topX = ground.x + vd.x * topScale;
+      const topY = ground.y + vd.y * topScale;
+      const rMinX = Math.min(ground.x, topX) - 6;
+      const rMaxX = Math.max(ground.x, topX) + 6;
+      const rMinY = Math.min(ground.y, topY) - 6;
+      const rMaxY = Math.max(ground.y, topY) + 6;
+      const sx0 = Math.floor(rMinX / 32);
+      const sx1 = Math.floor(rMaxX / 32);
+      const sy0 = Math.floor(rMinY / 32);
+      const sy1 = Math.floor(rMaxY / 32);
+      const sectors = cityOrList.sectors;
+      const stamp = (this._rayStamp = (this._rayStamp || 0) + 1);
+      for (let sxI = sx0; sxI <= sx1; sxI++) {
+        const rowBase = (sxI + 32) << 6;
+        for (let syI = sy0; syI <= sy1; syI++) {
+          const bucket = sectors.get(rowBase | ((syI + 32) & 63));
+          if (!bucket) continue;
+          for (let i = 0; i < bucket.length; i++) {
+            const b = bucket[i];
+            if (b._rayStamp === stamp) continue;
+            b._rayStamp = stamp;
+            testBuilding(b);
+          }
+        }
+      }
+    } else if (Array.isArray(cityOrList)) {
+      for (let bi = 0; bi < cityOrList.length; bi++) {
+        testBuilding(cityOrList[bi]);
       }
     }
 
@@ -295,7 +328,7 @@ export class IsoCamera {
         x: ox + dx * bestT,
         y: oy + dy * bestT,
         z: oz + dz * bestT,
-        normal: hitNormal,
+        normal: { x: hitNx, y: hitNy, z: hitNz },
       };
     }
 
