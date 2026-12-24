@@ -816,6 +816,9 @@ export class WeaponSystem {
         life: 0.28 + Math.random() * 0.25,
         maxLife: 0.53,
       });
+      if (affectedBuildings.size > 0) {
+        this.world.spawnSparks(lx, ly, Math.max(0.3, lz), 2, 7.5);
+      }
     }
 
     this.laser.tick += dt;
@@ -898,6 +901,9 @@ export class WeaponSystem {
         life: 0.25 + Math.random() * 0.22,
         maxLife: 0.47,
       });
+      if (affected.size > 0) {
+        this.world.spawnSparks(sx, sy, sz, 2, 7.8);
+      }
     }
   }
 

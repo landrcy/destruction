@@ -1178,7 +1178,8 @@ export class IsoRenderer {
   }
 
   // Zero-alloc rotated block belonging to a cohesive toppling building section:
-  // Smooth silhouette-only outlines (no internal cube black grid!) until it collides with ground/building/group!
+  // Always sleek outer-silhouette outlines ONLY (zero internal cube lines!) — individual cube outlines
+  // appear ONLY once blocks break off into fully alone parts (or stand isolated with no neighbors)!
   _drawChunkBlock(ctx, cb, ch, wx, wy, wz, camera, vd, theme, lineScale) {
     const mat = MATERIALS[cb.material] || MATERIALS.concrete;
     const pal = mat[this.themeName];
@@ -1187,11 +1188,10 @@ export class IsoRenderer {
     const m10 = m[3], m11 = m[4], m12 = m[5];
     const m20 = m[6], m21 = m[7], m22 = m[8];
 
-    // Slight 1.03 overlap seals adjacent faces smoothly into one solid architectural mass when un-impacted
-    const padScale = ch.impacted ? 1.0 : 1.032;
-    const dw = cb.w * padScale;
-    const dd = cb.d * padScale;
-    const dh = cb.h * padScale;
+    // Subtle 1.032 seal merges adjacent connected faces into one clean solid architectural mass
+    const dw = cb.w * 1.032;
+    const dd = cb.d * 1.032;
+    const dh = cb.h * 1.032;
     for (let i = 0; i < 8; i++) {
       const v = CUBE_VERTS[i];
       const lx = v[0] * dw;
@@ -1229,7 +1229,7 @@ export class IsoRenderer {
     const fn = desc.n;
     const fn0 = fn[0], fn1 = fn[1], fn2 = fn[2];
 
-    // Skip hidden internal faces completely if adjacent block in chunk is still alive!
+    // Skip hidden internal faces completely if adjacent block in chunk is still connected!
     if (aliveSet && aliveSet.has(packGridKey(gx + fn0, gy + fn1, gz + fn2))) {
       return;
     }
@@ -1246,13 +1246,12 @@ export class IsoRenderer {
     ctx.fillStyle = scorch > 0.02 ? mixHex(shadeColor, theme.scorch, scorch * 0.65) : shadeColor;
     ctx.fill();
 
-    // After colliding with ground, building, or another falling group: show full fractured cube outlines!
-    if (ch.impacted || !aliveSet) {
+    if (!aliveSet) {
       ctx.stroke();
       return;
     }
 
-    // While falling smoothly as an intact group: draw ONLY outer silhouette boundary edges (zero internal cube grid!)
+    // Draw ONLY outer silhouette edges of connected chunks (never internal cube lines until fully separate!)
     const edges = desc.e;
     let hasAny = false;
     ctx.beginPath();
@@ -1679,6 +1678,26 @@ export class IsoRenderer {
     const px = camera.px;
     const py = camera.py;
     const alpha = clamp(p.life / p.maxLife, 0, 1);
+
+    if (p.kind === 'spark') {
+      camera.proj(p.x - p.vx * 0.045, p.y - p.vy * 0.045, Math.max(0.04, p.z - p.vz * 0.045));
+      const tx = camera.px;
+      const ty = camera.py;
+      ctx.globalAlpha = clamp(alpha * 1.2, 0, 1);
+      ctx.strokeStyle = theme.vermilion;
+      ctx.lineWidth = Math.max(1.3, p.size * camera.zoom * 0.24);
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(px, py);
+      ctx.stroke();
+
+      ctx.fillStyle = theme.fireCore;
+      ctx.beginPath();
+      ctx.arc(px, py, Math.max(1.1, p.size * camera.zoom * 0.14), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      return;
+    }
 
     if (p.kind === 'shard') {
       const s = p.size * camera.zoom;

@@ -13,7 +13,7 @@ const HISTORY_STEP = 0.1; // 10 Hz flat typed-array keyframes -> zero GC pauses!
 const MAX_HISTORY_FRAMES = 160; // 16 seconds of smooth rewind tape
 
 const MAT_LIST = ['concrete', 'glass', 'steel', 'plaster', 'bridge', 'foliage', 'accent', 'jade'];
-const PARTICLE_KINDS = ['smoke', 'dust', 'fire', 'shard'];
+const PARTICLE_KINDS = ['smoke', 'dust', 'fire', 'shard', 'spark'];
 
 // Zero-allocation packed integer spatial key: gx,gy in [-256..255], gz in [0..63]
 export function packGridKey(gx, gy, gz) {
@@ -75,7 +75,12 @@ export class DestructionWorld {
     this.rewinding = false;
     this.rewindAccum = 0;
     this.simTime = 0;
+    this.eventBanner = null;
     this.captureSnapshot();
+  }
+
+  pushEvent(text, accent = false) {
+    this.eventBanner = { text, accent, id: Math.random(), time: performance.now() };
   }
 
   _clearSpatialGrid(grid) {
@@ -574,12 +579,25 @@ export class DestructionWorld {
       y: ey,
       z: Math.max(0.08, ez),
       r: 0.2,
-      maxR: radius * (opts.shockScale || 1.6),
-      speed: opts.shockSpeed || (15 + radius * 2.5),
-      alpha: 0.9,
+      maxR: radius * (opts.shockScale || 1.65),
+      speed: opts.shockSpeed || (16 + radius * 2.6),
+      alpha: 0.92,
       color: opts.color || 'vermilion',
-      width: opts.shockWidth || 2.1,
+      width: opts.shockWidth || 2.2,
     });
+    if (radius >= 2.5) {
+      this.shockwaves.push({
+        x: ex,
+        y: ey,
+        z: Math.max(0.08, ez),
+        r: 0.1,
+        maxR: radius * (opts.shockScale || 1.65) * 0.72,
+        speed: (opts.shockSpeed || (16 + radius * 2.6)) * 0.74,
+        alpha: 0.75,
+        color: 'ink',
+        width: 1.2,
+      });
+    }
 
     this.spawnBlastVFX(ex, ey, ez, radius, opts.fireball !== false);
 
@@ -843,6 +861,26 @@ export class DestructionWorld {
     });
   }
 
+  spawnSparks(x, y, z, count = 6, speed = 8.5) {
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = speed * (0.45 + Math.random() * 0.75);
+      const life = 0.24 + Math.random() * 0.34;
+      this.spawnParticle({
+        kind: 'spark',
+        x: x + (Math.random() - 0.5) * 0.35,
+        y: y + (Math.random() - 0.5) * 0.35,
+        z: Math.max(0.12, z + (Math.random() - 0.3) * 0.35),
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        vz: 2.2 + Math.random() * (speed * 0.65),
+        size: 0.26 + Math.random() * 0.24,
+        life,
+        maxLife: life,
+      });
+    }
+  }
+
   spawnBlastVFX(x, y, z, radius, withFire = true) {
     const count = Math.min(26, Math.max(8, Math.round(radius * 4.8)));
     for (let i = 0; i < count; i++) {
@@ -863,6 +901,9 @@ export class DestructionWorld {
         maxLife: isFire ? 0.58 : 2.45,
       });
     }
+    if (withFire) {
+      this.spawnSparks(x, y, z, Math.min(10, Math.max(4, Math.round(radius * 2.2))), 6.5 + radius * 1.1);
+    }
   }
 
   // Detach a connected group of blocks as ONE cohesive rigid-body tipping section!
@@ -876,6 +917,7 @@ export class DestructionWorld {
 
     let avgX = 0, avgY = 0, minZ = Infinity, maxZ = -Infinity;
     const aliveSet = new Set();
+    let chunkVal = 0;
     for (let i = 0; i < compBlocks.length; i++) {
       const b = compBlocks[i];
       avgX += b.x + (b.sagX || 0);
@@ -884,6 +926,7 @@ export class DestructionWorld {
       if (bz < minZ) minZ = bz;
       if (bz + b.h > maxZ) maxZ = bz + b.h;
       aliveSet.add(packGridKey(b.gx, b.gy, b.gz));
+      chunkVal += b.value;
     }
     avgX /= compBlocks.length;
     avgY /= compBlocks.length;
@@ -952,7 +995,7 @@ export class DestructionWorld {
       };
     }
 
-    // Billowing fracture-seam dust plume where the section breaks away!
+    // Billowing fracture-seam dust plume + steel-snap sparks where the section breaks away!
     const seamDust = clamp(Math.round(compBlocks.length * 0.25), 5, 16);
     for (let i = 0; i < seamDust; i++) {
       const b = compBlocks[Math.floor(Math.random() * compBlocks.length)];
@@ -968,6 +1011,16 @@ export class DestructionWorld {
         0.5 + Math.random() * 0.45,
         1.45 + Math.random() * 0.85
       );
+    }
+    this.spawnSparks(px, py, minZ + 0.5, Math.min(8, Math.max(3, Math.round(compBlocks.length * 0.12))), 7.2);
+
+    // Minimalist architectural collapse callout for major tower topples!
+    if (bldg.isMegaTower && compBlocks.length >= 20) {
+      const mVal = chunkVal >= 1e9 ? `$${(chunkVal / 1e9).toFixed(2)}B` : `$${Math.round(chunkVal / 1e6)}M`;
+      this.pushEvent(`TAIPEI 101 COLLAPSE · +${mVal}`, true);
+    } else if (compBlocks.length >= 16) {
+      const mVal = chunkVal >= 1e6 ? `$${Math.round(chunkVal / 1e6)}M` : `$${Math.round(chunkVal / 1e3)}K`;
+      this.pushEvent(`${(bldg.name || 'TOWER').toUpperCase()} TOPPLED · +${mVal}`, false);
     }
 
     const spanX = Math.max(1, maxX - minX + 1);
@@ -1347,7 +1400,7 @@ export class DestructionWorld {
     }
   }
 
-  _updateFallingChunks(dt) {
+  _updateFallingChunks(dt, camera = null) {
     const chunks = this.fallingChunks;
 
     // Precompute rotated center-of-mass world positions for accurate chunk-to-chunk collisions
@@ -1552,8 +1605,23 @@ export class DestructionWorld {
       }
 
       if (groundImpacts > 0) {
-        if (this.audio && Math.random() < 0.45) {
-          this.audio.playCollapse(clamp(groundImpacts / 10, 0.4, 1.2));
+        if (groundImpacts >= 3) {
+          this.shockwaves.push({
+            x: ch._comX ?? ch.x,
+            y: ch._comY ?? ch.y,
+            z: 0.08,
+            r: 0.4,
+            maxR: clamp(2.8 + groundImpacts * 0.45, 3.2, 8.5),
+            speed: 14.5,
+            alpha: 0.72,
+            color: 'ink',
+            width: 1.5,
+          });
+          this.spawnSparks(ch._comX ?? ch.x, ch._comY ?? ch.y, 0.35, Math.min(6, groundImpacts), 6.2);
+          if (camera) camera.addShake(clamp(groundImpacts * 0.35, 0.8, 2.6));
+        }
+        if (this.audio && Math.random() < 0.55) {
+          this.audio.playCollapse(clamp(groundImpacts / 8, 0.45, 1.35));
         }
       }
 
@@ -1881,7 +1949,7 @@ export class DestructionWorld {
 
     // 1b. Update whole cohesive falling building sections
     if (this.fallingChunks.length > 0) {
-      this._updateFallingChunks(dt);
+      this._updateFallingChunks(dt, camera);
     }
 
     // 2. Integrate 3D tumbling debris & standing-building wall collisions
@@ -1927,6 +1995,9 @@ export class DestructionWorld {
             d.vz *= 0.45;
             d.vrx += (Math.random() - 0.5) * 3.0;
             d.vry += (Math.random() - 0.5) * 3.0;
+            if (this.audio && speedSq > 16 && Math.random() < 0.35) {
+              this.audio.playClack(clamp(Math.sqrt(speedSq) / 14, 0.2, 1));
+            }
             if (speedSq > 20 && Math.random() < 0.4) {
               this.spawnDust(d.x, d.y, d.z, d.vx * 0.3, d.vy * 0.3, 0.7, 0.36, 0.9);
             }
@@ -1947,6 +2018,9 @@ export class DestructionWorld {
           d.vry *= 0.58;
           d.vrz *= 0.58;
           d.bounces++;
+          if (this.audio && impactVel > 4.2 && Math.random() < 0.4) {
+            this.audio.playClack(clamp(impactVel / 12, 0.25, 1));
+          }
           if (impactVel > 4.8 && Math.random() < 0.42) {
             this.spawnDust(
               d.x, d.y, 0.18,
@@ -2095,7 +2169,14 @@ export class DestructionWorld {
         this.particles.splice(i, 1);
         continue;
       }
-      if (p.kind === 'shard') {
+      if (p.kind === 'spark') {
+        p.vz -= GRAVITY * 0.92 * dt;
+        p.vx *= Math.exp(-1.1 * dt);
+        p.vy *= Math.exp(-1.1 * dt);
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.z = Math.max(0.05, p.z + p.vz * dt);
+      } else if (p.kind === 'shard') {
         p.vz -= GRAVITY * 0.85 * dt;
         p.x += p.vx * dt;
         p.y += p.vy * dt;

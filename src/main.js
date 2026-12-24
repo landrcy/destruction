@@ -365,16 +365,41 @@ function panFromMinimapEvent(e) {
   renderMinimap();
 }
 
+const elToast = document.getElementById('collapse-toast');
+let displayDamage = 0;
+let lastEventId = null;
 let lastHudTick = 0;
 function updateHUD(force = false) {
   const now = performance.now();
-  if (!force && now - lastHudTick < 75) return;
+  if (!force && now - lastHudTick < 55) return;
   lastHudTick = now;
 
   const pct = world.getDestructionPercent();
   elPercent.textContent = `${pct.toFixed(pct > 0 && pct < 1 ? 1 : 0)}%`;
-  elDamage.textContent = formatMoney(world.damageValue);
+  if (force || Math.abs(world.damageValue - displayDamage) < 1000) {
+    displayDamage = world.damageValue;
+  } else {
+    displayDamage += (world.damageValue - displayDamage) * 0.34;
+  }
+  elDamage.textContent = formatMoney(displayDamage);
   elProgress.style.width = `${pct.toFixed(1)}%`;
+
+  if (elToast && world.eventBanner) {
+    const ev = world.eventBanner;
+    const age = now - ev.time;
+    if (age < 2400) {
+      if (ev.id !== lastEventId) {
+        lastEventId = ev.id;
+        elToast.textContent = ev.text;
+        elToast.classList.toggle('mega', !!ev.accent);
+      }
+      elToast.classList.add('visible');
+    } else {
+      elToast.classList.remove('visible');
+    }
+  } else if (elToast) {
+    elToast.classList.remove('visible');
+  }
 
   const c4Count = weapons.c4s.length;
   elC4Bar.classList.toggle('visible', c4Count > 0);

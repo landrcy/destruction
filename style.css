@@ -374,6 +374,34 @@ body {
   pointer-events: none;
 }
 
+.collapse-toast {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-left: 4px solid var(--accent);
+  padding: 5px 10px;
+  box-shadow: var(--shadow);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-4px);
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+
+.collapse-toast.visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.collapse-toast.mega {
+  background: var(--accent);
+  color: #ffffff;
+  border-left-color: var(--border);
+}
+
 /* Minimalist Interactive World Minimap */
 .minimap-card {
   position: fixed;
