@@ -13,7 +13,7 @@ const HISTORY_STEP = 0.1; // 10 Hz flat typed-array keyframes -> zero GC pauses!
 const MAX_HISTORY_FRAMES = 160; // 16 seconds of smooth rewind tape
 
 const MAT_LIST = ['concrete', 'glass', 'steel', 'plaster', 'bridge', 'foliage', 'accent', 'jade'];
-const PARTICLE_KINDS = ['smoke', 'dust', 'fire', 'shard', 'spark'];
+const PARTICLE_KINDS = ['smoke', 'dust', 'fire', 'shard', 'spark', 'ice'];
 
 // Zero-allocation packed integer spatial key: gx,gy in [-256..255], gz in [0..63]
 export function packGridKey(gx, gy, gz) {
@@ -632,7 +632,8 @@ export class DestructionWorld {
         const norm = clamp(1 - dist / (radius * 1.2), 0, 1);
         const falloff = norm * norm * (0.48 + 0.52 * norm);
         const matMult = b.material === 'glass' ? 1.5 : b.material === 'jade' ? 0.78 : b.material === 'steel' ? 0.85 : 1.0;
-        const dmg = power * falloff * matMult;
+        const freezeMult = (b.frozen || 0) > 0.15 ? 3.5 : 1.0;
+        const dmg = power * falloff * matMult * freezeMult;
 
         if (dmg > 6) {
           b.scorch = clamp(b.scorch + falloff * 0.78, 0, 1);
@@ -648,7 +649,7 @@ export class DestructionWorld {
               vx: dx * invD * speed + (opts.dirX || 0) * 0.65 + (Math.random() - 0.5) * 1.8,
               vy: dy * invD * speed + (opts.dirY || 0) * 0.65 + (Math.random() - 0.5) * 1.8,
               vz: clamp(dz * invD * speed + 1.8 + falloff * 3.0, 0.7, 9.5),
-              shatter: falloff > 0.6,
+              shatter: falloff > 0.6 || (b.frozen || 0) > 0.15,
             });
             affectedBuildings.add(b.buildingId);
           } else {
@@ -744,7 +745,8 @@ export class DestructionWorld {
     const bz = Math.max(0.15, b.z + (b.sagZ || 0));
 
     const isGlass = b.material === 'glass';
-    const pieces = cohesiveFall ? 1 : shatter ? 2 : 1;
+    const isFrozen = (b.frozen || 0) > 0.15;
+    const pieces = cohesiveFall ? 1 : (shatter || isFrozen) ? 2 : 1;
 
     for (let i = 0; i < pieces; i++) {
       const scale = cohesiveFall ? 0.86 : pieces === 1 ? 0.78 + Math.random() * 0.18 : 0.46 + Math.random() * 0.24;
@@ -757,7 +759,7 @@ export class DestructionWorld {
         z: Math.max(0.16, bz + (cohesiveFall ? b.h * 0.4 : Math.random() * b.h * 0.5)),
         w: b.w * scale,
         d: b.d * scale,
-        h: b.h * scale * (isGlass && !cohesiveFall ? 0.4 : 0.88),
+        h: b.h * scale * ((isGlass || isFrozen) && !cohesiveFall ? 0.44 : 0.88),
         vx: vx + (Math.random() - 0.5) * (cohesiveFall ? 1.2 : 1.9),
         vy: vy + (Math.random() - 0.5) * (cohesiveFall ? 1.2 : 1.9),
         vz: vz + (Math.random() - 0.3) * (cohesiveFall ? 0.7 : 1.5),
@@ -769,13 +771,30 @@ export class DestructionWorld {
         vrz: (Math.random() - 0.5) * spin * 0.8,
         material: b.material,
         scorch: b.scorch,
+        frozen: b.frozen || 0,
         burn: b.burn > 0 ? b.burn * 0.5 : 0,
-        heavy: cohesiveFall || (!shatter && b.mass > 0.85),
+        heavy: cohesiveFall || (!shatter && !isFrozen && b.mass > 0.85),
         sourceBuilding: b.buildingId,
       });
     }
 
-    if (isGlass) {
+    if (isFrozen) {
+      if (this.audio && Math.random() < 0.3) this.audio.playGlass();
+      for (let i = 0; i < 3; i++) {
+        this.spawnParticle({
+          kind: 'ice',
+          x: bx + (Math.random() - 0.5) * 0.7,
+          y: by + (Math.random() - 0.5) * 0.7,
+          z: bz + Math.random() * b.h,
+          vx: vx * 0.65 + (Math.random() - 0.5) * 5.2,
+          vy: vy * 0.65 + (Math.random() - 0.5) * 5.2,
+          vz: vz * 0.4 + 1.4 + Math.random() * 3.0,
+          size: 0.16 + Math.random() * 0.18,
+          life: 0.55 + Math.random() * 0.55,
+          maxLife: 1.1,
+        });
+      }
+    } else if (isGlass) {
       if (this.audio && Math.random() < 0.25) this.audio.playGlass();
       if (!cohesiveFall || Math.random() < 0.3) {
         for (let i = 0; i < 2; i++) {
@@ -819,7 +838,7 @@ export class DestructionWorld {
     const mass = Math.max(0.25, d.w * d.d * d.h);
     const vx = clamp(d.vx, -15, 15);
     const vy = clamp(d.vy, -15, 15);
-    const vz = clamp(d.vz, -18, 12);
+    const vz = clamp(d.vz, -34, 16);
     this.debris.push({ ...d, vx, vy, vz, rad, mass, age: 0, bounces: 0 });
   }
 
@@ -998,6 +1017,7 @@ export class DestructionWorld {
         h: b.h,
         material: b.material,
         scorch: b.scorch,
+        frozen: b.frozen || 0,
         exterior: !isInterior,
         alive: true,
       };
@@ -1461,21 +1481,39 @@ export class DestructionWorld {
       const ch = chunks[i];
       ch.age += dt;
 
+      // Cryo Bomb stasis pause: chunk freezes solid in mid-air before shattering!
+      if ((ch.cryoPause || 0) > 0) {
+        ch.cryoPause = Math.max(0, ch.cryoPause - dt);
+        continue;
+      }
+
       // Realistic height-scaled toppling gravity: tall towers tip heavily & grandly instead of slingshotting!
       const effLen = Math.max(2.6, (ch.spanZ || 4) * 0.65);
       const maxAngVel = clamp(3.4 / Math.sqrt(effLen * 0.35), 0.92, 2.2);
-      ch.vz = Math.max(-16, ch.vz - GRAVITY * 0.72 * dt);
+      const isGravLift = (ch.gravLift || 0) > 0;
+      const isTetherWhip = (ch.tetherWhip || 0) > 0;
+      if (isTetherWhip) ch.tetherWhip = Math.max(0, ch.tetherWhip - dt);
+      const maxHoriz = isTetherWhip ? 13.5 : 6.5;
 
-      if (ch.angle < Math.PI * 0.52) {
-        const angAcc = ((GRAVITY * 0.44) / effLen) * (0.28 + Math.sin(Math.max(0.12, ch.angle)));
-        ch.angVel = Math.min(maxAngVel, ch.angVel + angAcc * dt);
-        ch.angle = Math.min(Math.PI * 0.54, ch.angle + ch.angVel * dt);
-        ch.vx = clamp(ch.vx + ch.tipX * (0.55 + 1.15 * Math.sin(ch.angle)) * dt, -6.5, 6.5);
-        ch.vy = clamp(ch.vy + ch.tipY * (0.55 + 1.15 * Math.sin(ch.angle)) * dt, -6.5, 6.5);
+      if (isGravLift) {
+        ch.gravLift = Math.max(0, ch.gravLift - dt);
+        ch.angVel = clamp(ch.angVel * Math.exp(-1.6 * dt) + 0.25 * dt, -0.8, 0.8);
+        ch.angle = clamp(ch.angle + ch.angVel * dt, 0, Math.PI * 0.54);
+        ch.vx *= Math.exp(-1.2 * dt);
+        ch.vy *= Math.exp(-1.2 * dt);
       } else {
-        ch.angVel *= Math.exp(-5.0 * dt);
-        ch.vx *= Math.exp(-3.5 * dt);
-        ch.vy *= Math.exp(-3.5 * dt);
+        ch.vz = Math.max(-34, ch.vz - GRAVITY * 0.72 * dt);
+        if (ch.angle < Math.PI * 0.52) {
+          const angAcc = ((GRAVITY * 0.44) / effLen) * (0.28 + Math.sin(Math.max(0.12, ch.angle)));
+          ch.angVel = Math.min(isTetherWhip ? maxAngVel * 1.45 : maxAngVel, ch.angVel + angAcc * dt);
+          ch.angle = Math.min(Math.PI * 0.54, ch.angle + ch.angVel * dt);
+          ch.vx = clamp(ch.vx + ch.tipX * (0.55 + 1.15 * Math.sin(ch.angle)) * dt, -maxHoriz, maxHoriz);
+          ch.vy = clamp(ch.vy + ch.tipY * (0.55 + 1.15 * Math.sin(ch.angle)) * dt, -maxHoriz, maxHoriz);
+        } else {
+          ch.angVel *= Math.exp(-5.0 * dt);
+          ch.vx *= Math.exp(-3.5 * dt);
+          ch.vy *= Math.exp(-3.5 * dt);
+        }
       }
 
       ch.x += ch.vx * dt;
@@ -1887,6 +1925,9 @@ export class DestructionWorld {
         if (b.scorch > 0 && b.burn <= 0) {
           b.scorch = Math.max(0, b.scorch - dt * 0.018);
         }
+        if ((b.frozen || 0) > 0) {
+          b.frozen = Math.max(0, b.frozen - dt * 0.025);
+        }
 
         if (b.collapsing) {
           anyBuildingActive = true;
@@ -1963,8 +2004,18 @@ export class DestructionWorld {
     // 2. Integrate 3D tumbling debris & standing-building wall collisions
     for (let i = this.debris.length - 1; i >= 0; i--) {
       const d = this.debris[i];
+      if ((d.cryoPause || 0) > 0) {
+        d.cryoPause = Math.max(0, d.cryoPause - dt);
+        continue;
+      }
       d.age += dt;
-      d.vz -= GRAVITY * dt;
+      if ((d.gravLift || 0) > 0) {
+        d.gravLift = Math.max(0, d.gravLift - dt);
+        d.vx *= Math.exp(-1.4 * dt);
+        d.vy *= Math.exp(-1.4 * dt);
+      } else {
+        d.vz -= GRAVITY * dt;
+      }
       const prevX = d.x;
       const prevY = d.y;
       d.x += d.vx * dt;

@@ -30,6 +30,10 @@ const THEMES = {
     glassFill: 'rgba(218, 234, 245, 0.85)',
     carFill: '#ffffff',
     carAccent: '#ef4444',
+    ice: '#0284c7',
+    iceTint: '#d8f3ff',
+    iceFrost: 'rgba(186, 230, 253, 0.62)',
+    violet: '#7c3aed',
   },
   dark: {
     bg: '#111318',
@@ -56,6 +60,10 @@ const THEMES = {
     glassFill: 'rgba(125, 180, 215, 0.55)',
     carFill: '#d1d5db',
     carAccent: '#f87171',
+    ice: '#38bdf8',
+    iceTint: '#1d4059',
+    iceFrost: 'rgba(56, 189, 248, 0.24)',
+    violet: '#a78bfa',
   },
 };
 
@@ -195,9 +203,10 @@ export class IsoRenderer {
     // 2. Megacity base plinth (frustum-culled parks, roads & river ripples!)
     this._drawCityBase(ctx, world.city, camera, theme, visMinX, visMaxX, visMinY, visMaxY);
 
-    // 3. Ground blast craters & tectonic fault line fissures (with shrink & fade!)
+    // 3. Ground blast craters, tectonic fault fissures & cryo frost patches (with shrink & fade!)
     this._drawCraters(ctx, world.craters, camera, theme);
     this._drawFaults(ctx, weapons, camera, theme);
+    this._drawIceZones(ctx, weapons, camera, theme);
 
     // 4. Cast shadows (O(visible) spatial sectors!)
     this._drawGroundShadows(ctx, world.city, camera, theme, visMinX, visMaxX, visMinY, visMaxY);
@@ -437,6 +446,7 @@ export class IsoRenderer {
     this._drawLaserOverlay(ctx, weapons, camera, theme);
     this._drawJetsOverlay(ctx, weapons, camera, theme);
     this._drawVortexOverlay(ctx, weapons, camera, theme);
+    this._drawGravityBombs(ctx, weapons, camera, theme);
     this._drawMushroomsOverlay(ctx, weapons, camera, theme);
     this._drawAimPreview(ctx, weapons, camera, theme, false);
 
@@ -795,7 +805,14 @@ export class IsoRenderer {
   _drawGroundWaves(ctx, world, weapons, camera, theme) {
     for (let i = 0; i < world.shockwaves.length; i++) {
       const s = world.shockwaves[i];
-      ctx.strokeStyle = s.color === 'vermilion' ? theme.vermilion : theme.ink;
+      ctx.strokeStyle =
+        s.color === 'vermilion'
+          ? theme.vermilion
+          : s.color === 'cyan'
+          ? theme.ice
+          : s.color === 'violet'
+          ? theme.violet
+          : theme.ink;
       ctx.globalAlpha = s.alpha * 0.85;
       ctx.lineWidth = s.width;
       this._strokeIsoCircle(ctx, camera, s.x, s.y, s.z, s.r, 24);
@@ -952,15 +969,32 @@ export class IsoRenderer {
     camera.proj(x0, y1, z0); const b01x = camera.px, b01y = camera.py;
 
     const scorch = b.scorch;
-    const topFill = scorch > 0.02 ? mixHex(palette.top, theme.scorch, scorch * 0.62) : palette.top;
-    const leftFill = scorch > 0.02 ? mixHex(palette.left, theme.scorch, scorch * 0.68) : palette.left;
-    const rightFill = scorch > 0.02 ? mixHex(palette.right, theme.scorch, scorch * 0.72) : palette.right;
+    const frozen = b.frozen || 0;
+    const topFill = frozen > 0.04
+      ? mixHex(palette.top, theme.iceTint, frozen * 0.78)
+      : scorch > 0.02
+      ? mixHex(palette.top, theme.scorch, scorch * 0.62)
+      : palette.top;
+    const leftFill = frozen > 0.04
+      ? mixHex(palette.left, theme.iceTint, frozen * 0.72)
+      : scorch > 0.02
+      ? mixHex(palette.left, theme.scorch, scorch * 0.68)
+      : palette.left;
+    const rightFill = frozen > 0.04
+      ? mixHex(palette.right, theme.iceTint, frozen * 0.68)
+      : scorch > 0.02
+      ? mixHex(palette.right, theme.scorch, scorch * 0.72)
+      : palette.right;
 
     const strokeW = 1.2 * lineScale;
     const seamW = 0.6 * lineScale;
     const damaged = b.hp < b.maxHp * 0.8 || b.collapsing;
     const critical = b.buckling > 0 || (b.collapsing && b.collapseTimer < 0.14) || b.hp < b.maxHp * 0.36;
-    const inkColor = (b.buckling > 0 || (b.collapsing && b.collapseTimer < 0.1)) ? theme.vermilion : theme.ink;
+    const inkColor = (b.buckling > 0 || (b.collapsing && b.collapseTimer < 0.1))
+      ? theme.vermilion
+      : frozen > 0.4
+      ? theme.ice
+      : theme.ink;
 
     const nbUp = getNb(0, 0, 1);
     const nbDn = getNb(0, 0, -1);
@@ -1275,7 +1309,12 @@ export class IsoRenderer {
     ctx.lineTo(_debX[i2], _debY[i2]);
     ctx.lineTo(_debX[i3], _debY[i3]);
     ctx.closePath();
-    ctx.fillStyle = scorch > 0.02 ? mixHex(shadeColor, theme.scorch, scorch * 0.65) : shadeColor;
+    const frozen = cb.frozen || 0;
+    ctx.fillStyle = frozen > 0.05
+      ? mixHex(shadeColor, theme.iceTint, frozen * 0.72)
+      : scorch > 0.02
+      ? mixHex(shadeColor, theme.scorch, scorch * 0.65)
+      : shadeColor;
     ctx.fill();
 
     if (!aliveSet) {
@@ -1502,26 +1541,35 @@ export class IsoRenderer {
       s.z + 2.4
     );
     const ground = camera.project(s.tx, s.ty, s.tz);
+    const accent = s.kind === 'ice' ? theme.ice : s.kind === 'gravbomb' ? theme.violet : theme.vermilion;
 
     ctx.save();
-    ctx.strokeStyle = theme.vermilion;
+    ctx.strokeStyle = accent;
     ctx.lineWidth = 1.25;
     ctx.setLineDash([4, 3]);
-    this._strokeIsoCircle(ctx, camera, s.tx, s.ty, s.tz, s.kind === 'nuke' ? 3.8 : 1.2, 18);
+    this._strokeIsoCircle(
+      ctx,
+      camera,
+      s.tx,
+      s.ty,
+      s.tz,
+      s.kind === 'nuke' ? 3.8 : s.kind === 'gravbomb' ? 2.6 : s.kind === 'ice' ? 2.2 : 1.2,
+      18
+    );
     ctx.restore();
 
-    ctx.strokeStyle = theme.vermilion;
-    ctx.lineWidth = s.kind === 'nuke' ? 2.8 : 1.8;
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = s.kind === 'nuke' ? 2.8 : 2.0;
     ctx.beginPath();
     ctx.moveTo(tail.x, tail.y);
     ctx.lineTo(p.x, p.y);
     ctx.stroke();
 
-    ctx.fillStyle = theme.ink;
-    ctx.strokeStyle = theme.vermilion;
-    ctx.lineWidth = 1.3;
+    ctx.fillStyle = s.kind === 'ice' ? theme.iceTint : theme.ink;
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.arc(p.x, p.y, s.kind === 'nuke' ? 5.5 : 3.4, 0, Math.PI * 2);
+    ctx.arc(p.x, p.y, s.kind === 'nuke' ? 5.5 : s.kind === 'gravbomb' || s.kind === 'ice' ? 4.2 : 3.4, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
@@ -1727,6 +1775,24 @@ export class IsoRenderer {
       ctx.beginPath();
       ctx.arc(px, py, Math.max(1.1, p.size * camera.zoom * 0.14), 0, Math.PI * 2);
       ctx.fill();
+      ctx.globalAlpha = 1;
+      return;
+    }
+
+    if (p.kind === 'ice') {
+      const s = p.size * camera.zoom * 1.15;
+      ctx.globalAlpha = clamp(alpha * 1.15, 0, 1);
+      ctx.fillStyle = theme.iceTint;
+      ctx.strokeStyle = theme.ice;
+      ctx.lineWidth = 1.05;
+      ctx.beginPath();
+      ctx.moveTo(px, py - s * 1.15);
+      ctx.lineTo(px + s * 0.72, py);
+      ctx.lineTo(px, py + s * 1.15);
+      ctx.lineTo(px - s * 0.72, py);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
       ctx.globalAlpha = 1;
       return;
     }
@@ -2080,6 +2146,177 @@ export class IsoRenderer {
     ctx.restore();
   }
 
+  // Crystalline hexagonal frost zones from Ice Bombs (with geometric fracture ribs!)
+  _drawIceZones(ctx, weapons, camera, theme) {
+    if (!weapons.iceZones || weapons.iceZones.length === 0) return;
+
+    ctx.save();
+    for (let i = 0; i < weapons.iceZones.length; i++) {
+      const iz = weapons.iceZones[i];
+      if (iz.alpha <= 0.02) continue;
+      const r = iz.r * (0.45 + 0.55 * iz.alpha);
+
+      // Pale glacier frost polygon on street
+      ctx.globalAlpha = iz.alpha * 0.72;
+      ctx.fillStyle = theme.iceFrost;
+      ctx.beginPath();
+      for (let s = 0; s < 12; s++) {
+        const ang = (s / 12) * Math.PI * 2 + (iz.seed % 7) * 0.15;
+        const rad = r * (0.86 + Math.sin(s * 3 + iz.seed) * 0.12);
+        camera.proj(iz.x + Math.cos(ang) * rad, iz.y + Math.sin(ang) * rad, 0.03);
+        if (s === 0) ctx.moveTo(camera.px, camera.py);
+        else ctx.lineTo(camera.px, camera.py);
+      }
+      ctx.closePath();
+      ctx.fill();
+
+      // Crisp geometric crystal perimeter + 6 snowflake fracture spokes
+      ctx.globalAlpha = iz.alpha * 0.85;
+      ctx.strokeStyle = theme.ice;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      ctx.globalAlpha = iz.alpha * 0.6;
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      const rot = (iz.seed % 10) * 0.2;
+      for (let s = 0; s < 6; s++) {
+        const a = rot + (s / 6) * Math.PI * 2;
+        const ex = iz.x + Math.cos(a) * r * 0.92;
+        const ey = iz.y + Math.sin(a) * r * 0.92;
+        camera.proj(iz.x, iz.y, 0.035);
+        ctx.moveTo(camera.px, camera.py);
+        camera.proj(ex, ey, 0.035);
+        ctx.lineTo(camera.px, camera.py);
+
+        // Short V-barb halfway along each crystal spoke
+        const mx = iz.x + Math.cos(a) * r * 0.56;
+        const my = iz.y + Math.sin(a) * r * 0.56;
+        for (const side of [-0.55, 0.55]) {
+          const bx = mx + Math.cos(a + side) * r * 0.24;
+          const by = my + Math.sin(a + side) * r * 0.24;
+          camera.proj(mx, my, 0.035);
+          ctx.moveTo(camera.px, camera.py);
+          camera.proj(bx, by, 0.035);
+          ctx.lineTo(camera.px, camera.py);
+        }
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Anti-Gravity Dome & Hyper-G Slam vertical ring columns for Gravity Bombs!
+  _drawGravityBombs(ctx, weapons, camera, theme) {
+    if (!weapons.gravBombs || weapons.gravBombs.length === 0) return;
+
+    ctx.save();
+    for (let i = 0; i < weapons.gravBombs.length; i++) {
+      const g = weapons.gravBombs[i];
+      const rad = g.radius;
+
+      if (g.age < g.holdDur) {
+        const isHold = g.age >= g.liftDur;
+        const holdT = isHold ? clamp((g.age - g.liftDur) / Math.max(0.05, g.holdDur - g.liftDur), 0, 1) : 0;
+        const ringScale = isHold ? 1 - holdT * 0.35 : 1.0;
+
+        // Ground boundary ring + pulsing core
+        ctx.strokeStyle = theme.violet;
+        ctx.lineWidth = isHold ? 2.4 : 1.7;
+        ctx.globalAlpha = isHold ? 0.95 : 0.78;
+        ctx.setLineDash(isHold ? [] : [6, 4]);
+        this._strokeIsoCircle(ctx, camera, g.x, g.y, 0.08, rad * ringScale, 32);
+        ctx.setLineDash([]);
+
+        // 4 rising concentric anti-gravity elevation rings sweeping straight up!
+        for (let rIdx = 0; rIdx < 4; rIdx++) {
+          const phase = ((this.time * 1.15 + rIdx * 0.25) % 1);
+          const z = isHold ? 4 + rIdx * 4.5 : phase * 20;
+          const alpha = isHold ? 0.55 + holdT * 0.35 : Math.sin(phase * Math.PI) * 0.72;
+          ctx.globalAlpha = alpha;
+          ctx.strokeStyle = rIdx % 2 === 0 ? theme.violet : theme.ink;
+          ctx.lineWidth = isHold ? 1.8 : 1.3;
+          this._strokeIsoCircle(ctx, camera, g.x, g.y, z, rad * ringScale * (0.94 - z * 0.01), 26);
+        }
+
+        // 4 crisp vertical lift guide lines with upward chevrons
+        ctx.globalAlpha = isHold ? 0.8 : 0.55;
+        ctx.strokeStyle = theme.violet;
+        ctx.lineWidth = 1.25;
+        for (let k = 0; k < 4; k++) {
+          const a = (k / 4) * Math.PI * 2 + this.time * 0.45;
+          const gx = g.x + Math.cos(a) * rad * ringScale * 0.82;
+          const gy = g.y + Math.sin(a) * rad * ringScale * 0.82;
+          const pBot = camera.project(gx, gy, 0.2);
+          const pTop = camera.project(gx, gy, 18);
+          ctx.beginPath();
+          ctx.moveTo(pBot.x, pBot.y);
+          ctx.lineTo(pTop.x, pTop.y);
+          ctx.stroke();
+
+          // Rising upward chevron arrow
+          const arrowFrac = (this.time * 1.4 + k * 0.25) % 1;
+          const ax = pBot.x + (pTop.x - pBot.x) * arrowFrac;
+          const ay = pBot.y + (pTop.y - pBot.y) * arrowFrac;
+          ctx.beginPath();
+          ctx.moveTo(ax - 4.5, ay + 4.5);
+          ctx.lineTo(ax, ay - 3);
+          ctx.lineTo(ax + 4.5, ay + 4.5);
+          ctx.stroke();
+        }
+
+        // Floating violet gravity core node at ground center
+        const cPt = camera.project(g.x, g.y, 1.0 + Math.sin(this.time * 9) * 0.35);
+        ctx.globalAlpha = 0.95;
+        ctx.fillStyle = theme.ink;
+        ctx.strokeStyle = theme.violet;
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        ctx.arc(cPt.x, cPt.y, isHold ? 8.5 + holdT * 3 : 6.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        // Phase 3: Crisp downward Hyper-G slam streaks!
+        const slamT = clamp((g.age - g.holdDur) / Math.max(0.1, g.endDur - g.holdDur), 0, 1);
+        const alpha = 1 - slamT;
+        ctx.globalAlpha = alpha * 0.9;
+        ctx.strokeStyle = theme.violet;
+        ctx.lineWidth = 2.6 * alpha;
+        for (let k = 0; k < 8; k++) {
+          const a = (k / 8) * Math.PI * 2;
+          const gx = g.x + Math.cos(a) * rad * 0.72;
+          const gy = g.y + Math.sin(a) * rad * 0.72;
+          const pHi = camera.project(gx, gy, 22 * (1 - slamT * 0.75));
+          const pLo = camera.project(gx, gy, 0.2);
+          ctx.beginPath();
+          ctx.moveTo(pHi.x, pHi.y);
+          ctx.lineTo(pLo.x, pLo.y);
+          ctx.stroke();
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  _drawTetherPowerTag(ctx, x, y, power, theme) {
+    const label = power >= 3.65 ? `${power.toFixed(1)}× MAX` : `${power.toFixed(1)}×`;
+    ctx.save();
+    ctx.font = '700 10px "JetBrains Mono", monospace';
+    const tw = ctx.measureText(label).width;
+    const bw = tw + 12;
+    const bh = 18;
+    ctx.fillStyle = theme.bg;
+    ctx.strokeStyle = power >= 2.0 ? theme.vermilion : theme.ink;
+    ctx.lineWidth = 1.4;
+    ctx.fillRect(x - bw * 0.5, y - bh * 0.5 - 12, bw, bh);
+    ctx.strokeRect(x - bw * 0.5, y - bh * 0.5 - 12, bw, bh);
+    ctx.fillStyle = power >= 2.0 ? theme.vermilion : theme.ink;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, x, y - 11.5);
+    ctx.restore();
+  }
+
   // Hydraulic Domino Tether steel demolition cables pulling buildings head-on into each other!
   _drawTethers(ctx, weapons, camera, theme) {
     if (!weapons.tethers || weapons.tethers.length === 0) return;
@@ -2096,16 +2333,17 @@ export class IsoRenderer {
       const uy = dy / dist;
       const px = -uy;
       const py = ux;
+      const pwr = t.power || 1.0;
 
       if (!t.snapped) {
-        // High-frequency tension vibration as hydraulic winch ramps to peak load
-        const vib = Math.sin(this.time * 95 + i * 2.1) * (0.6 + t.tension * 3.0);
+        // High-frequency tension vibration scaled by distance power!
+        const vib = Math.sin(this.time * (90 + pwr * 18) + i * 2.1) * (0.6 + t.tension * (2.4 + pwr * 1.1));
         const midX = (pA.x + pB.x) * 0.5 + px * vib;
         const midY = (pA.y + pB.y) * 0.5 + py * vib;
 
-        // Crisp dark steel cable backing
+        // Crisp dark steel cable backing (thicker at high tension power!)
         ctx.strokeStyle = theme.ink;
-        ctx.lineWidth = 3.2 + t.tension * 1.2;
+        ctx.lineWidth = 2.8 + pwr * 0.75 + t.tension * 1.3;
         ctx.beginPath();
         ctx.moveTo(pA.x, pA.y);
         ctx.quadraticCurveTo(midX, midY, pB.x, pB.y);
@@ -2113,28 +2351,37 @@ export class IsoRenderer {
 
         // Vermilion high-stress inner wire
         ctx.strokeStyle = theme.vermilion;
-        ctx.lineWidth = 1.5 + t.tension * 0.9;
+        ctx.lineWidth = 1.4 + pwr * 0.45 + t.tension * 0.9;
         ctx.beginPath();
         ctx.moveTo(pA.x, pA.y);
         ctx.quadraticCurveTo(midX, midY, pB.x, pB.y);
         ctx.stroke();
 
-        // Inward-marching winch chevrons showing pull toward midpoint
-        const pulse = (this.time * 2.6) % 1;
+        // Inward-marching winch chevrons (4 chevrons on long hyper-tethers!)
+        const pulse = (this.time * (2.4 + pwr * 0.55)) % 1;
+        const chevCount = pwr >= 2.2 ? 2 : 1;
         ctx.strokeStyle = theme.vermilion;
-        ctx.lineWidth = 1.6;
-        for (const side of [-1, 1]) {
-          const frac = side === -1 ? 0.18 + pulse * 0.28 : 0.82 - pulse * 0.28;
-          const cx = pA.x + dx * frac + px * vib * (1 - Math.abs(frac - 0.5) * 2);
-          const cy = pA.y + dy * frac + py * vib * (1 - Math.abs(frac - 0.5) * 2);
-          const dir = side === -1 ? 1 : -1;
-          const ax = ux * dir;
-          const ay = uy * dir;
-          ctx.beginPath();
-          ctx.moveTo(cx - ax * 5 + px * 5, cy - ay * 5 + py * 5);
-          ctx.lineTo(cx + ax * 4, cy + ay * 4);
-          ctx.lineTo(cx - ax * 5 - px * 5, cy - ay * 5 - py * 5);
-          ctx.stroke();
+        ctx.lineWidth = 1.6 + pwr * 0.15;
+        for (let ci = 0; ci < chevCount; ci++) {
+          const pOff = (pulse + ci * 0.5) % 1;
+          for (const side of [-1, 1]) {
+            const frac = side === -1 ? 0.15 + pOff * 0.31 : 0.85 - pOff * 0.31;
+            const cx = pA.x + dx * frac + px * vib * (1 - Math.abs(frac - 0.5) * 2);
+            const cy = pA.y + dy * frac + py * vib * (1 - Math.abs(frac - 0.5) * 2);
+            const dir = side === -1 ? 1 : -1;
+            const ax = ux * dir;
+            const ay = uy * dir;
+            ctx.beginPath();
+            ctx.moveTo(cx - ax * 5 + px * 5.5, cy - ay * 5 + py * 5.5);
+            ctx.lineTo(cx + ax * 4.5, cy + ay * 4.5);
+            ctx.lineTo(cx - ax * 5 - px * 5.5, cy - ay * 5 - py * 5.5);
+            ctx.stroke();
+          }
+        }
+
+        // Live tension power badge at cable midpoint
+        if (dist > 40) {
+          this._drawTetherPowerTag(ctx, midX, midY, pwr, theme);
         }
 
         // Architectural anchor clamp rings at A and B
@@ -2143,13 +2390,13 @@ export class IsoRenderer {
           ctx.strokeStyle = theme.ink;
           ctx.lineWidth = 1.8;
           ctx.beginPath();
-          ctx.arc(pt.x, pt.y, 6.2, 0, Math.PI * 2);
+          ctx.arc(pt.x, pt.y, 6.2 + pwr * 0.5, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
 
           ctx.fillStyle = theme.vermilion;
           ctx.beginPath();
-          ctx.arc(pt.x, pt.y, 2.6, 0, Math.PI * 2);
+          ctx.arc(pt.x, pt.y, 2.6 + pwr * 0.3, 0, Math.PI * 2);
           ctx.fill();
         }
       } else {
@@ -2157,11 +2404,11 @@ export class IsoRenderer {
         const u = clamp(t.snapAge / 0.55, 0, 1);
         const alpha = 1 - u;
         const reach = (1 - u) * 0.44;
-        const whip = Math.sin(u * 26) * (1 - u) * 14;
+        const whip = Math.sin(u * 26) * (1 - u) * (12 + pwr * 4);
 
         ctx.globalAlpha = alpha;
         ctx.strokeStyle = theme.ink;
-        ctx.lineWidth = 2.2 * alpha + 0.5;
+        ctx.lineWidth = (2.0 + pwr * 0.4) * alpha + 0.5;
         ctx.beginPath();
         ctx.moveTo(pA.x, pA.y);
         ctx.quadraticCurveTo(pA.x + dx * reach * 0.55 + px * whip, pA.y + dy * reach * 0.55 + py * whip, pA.x + dx * reach, pA.y + dy * reach);
@@ -2184,6 +2431,8 @@ export class IsoRenderer {
     const w = weapons.getActiveWeapon();
     const target = weapons.aiming ? weapons.aimCurrent : hover;
     if (!target) return;
+
+    const accentColor = w.id === 'ice' ? theme.ice : w.id === 'gravbomb' ? theme.violet : theme.vermilion;
 
     // Ground-pass draws flat blast radius contour ring & freehand Fault Line path preview under buildings
     if (groundPass) {
@@ -2226,7 +2475,7 @@ export class IsoRenderer {
 
       if (w.mode === 'aim-point' || w.id === 'laser' || w.id === 'autocannon') {
         ctx.save();
-        ctx.strokeStyle = weapons.aiming ? theme.vermilion : theme.inkSoft;
+        ctx.strokeStyle = weapons.aiming ? accentColor : theme.inkSoft;
         ctx.lineWidth = weapons.aiming ? 1.85 : 1.1;
         ctx.setLineDash(weapons.aiming ? [6, 3] : [4, 4]);
         this._strokeIsoCircle(
@@ -2256,10 +2505,11 @@ export class IsoRenderer {
       const uy = dy / dist;
       const px = -uy;
       const py = ux;
+      const pwr = weapons.computeTetherPower(weapons.aimStart, target);
 
-      // Dashed tension preview cable
+      // Dashed tension preview cable (grows thicker the further you stretch!)
       ctx.strokeStyle = theme.vermilion;
-      ctx.lineWidth = 2.2;
+      ctx.lineWidth = 1.8 + pwr * 0.65;
       ctx.setLineDash([7, 4]);
       ctx.beginPath();
       ctx.moveTo(pA.x, pA.y);
@@ -2269,8 +2519,9 @@ export class IsoRenderer {
 
       // Inward pull chevrons showing both anchored buildings will slam together
       if (dist > 28) {
-        ctx.lineWidth = 1.6;
-        for (const frac of [0.34, 0.66]) {
+        ctx.lineWidth = 1.6 + pwr * 0.15;
+        const fracs = pwr >= 2.2 ? [0.22, 0.38, 0.62, 0.78] : [0.34, 0.66];
+        for (const frac of fracs) {
           const cx = pA.x + dx * frac;
           const cy = pA.y + dy * frac;
           const dir = frac < 0.5 ? 1 : -1;
@@ -2280,6 +2531,11 @@ export class IsoRenderer {
           ctx.lineTo(cx - ux * dir * 5 - px * 5, cy - uy * dir * 5 - py * 5);
           ctx.stroke();
         }
+      }
+
+      // Live distance-power multiplier readout right along the stretched cable!
+      if (dist > 34) {
+        this._drawTetherPowerTag(ctx, (pA.x + pB.x) * 0.5, (pA.y + pB.y) * 0.5, pwr, theme);
       }
 
       // Anchor A & Anchor B target rings
@@ -2381,13 +2637,13 @@ export class IsoRenderer {
       ctx.setLineDash([]);
     }
 
-    // Incoming parabolic drop arc preview when holding Shell, Bunker Drill, or Nova!
-    if (weapons.aiming && (w.id === 'artillery' || w.id === 'bunker' || w.id === 'nuke')) {
+    // Incoming parabolic drop arc preview when holding Shell, Bunker Drill, Nova, Ice Bomb, or Gravity Bomb!
+    if (weapons.aiming && (w.id === 'artillery' || w.id === 'bunker' || w.id === 'nuke' || w.id === 'ice' || w.id === 'gravbomb')) {
       const pTop = camera.project(target.x - 4.5, target.y - 4.5, target.z + 24);
       const pMid = camera.project(target.x - 1.8, target.y - 1.8, target.z + 15);
       const pEnd = camera.project(target.x, target.y, target.z);
-      ctx.strokeStyle = theme.vermilion;
-      ctx.lineWidth = 1.65;
+      ctx.strokeStyle = accentColor;
+      ctx.lineWidth = 1.7;
       ctx.setLineDash([5, 4]);
       ctx.beginPath();
       ctx.moveTo(pTop.x, pTop.y);
@@ -2398,8 +2654,8 @@ export class IsoRenderer {
 
     // Crisp minimalist targeting reticle
     const pt = camera.project(target.x, target.y, target.z);
-    const activeRed = weapons.aiming || w.id === 'nuke' || w.id === 'laser' || w.id === 'c4' || w.id === 'railgun' || w.id === 'tether' || w.id === 'fault';
-    const col = activeRed ? theme.vermilion : theme.ink;
+    const activeAccent = weapons.aiming || w.id === 'nuke' || w.id === 'laser' || w.id === 'c4' || w.id === 'railgun' || w.id === 'tether' || w.id === 'fault' || w.id === 'ice' || w.id === 'gravbomb';
+    const col = activeAccent ? accentColor : theme.ink;
     ctx.strokeStyle = col;
     ctx.lineWidth = weapons.aiming ? 1.75 : 1.3;
     const r = weapons.aiming ? 9 : 7;

@@ -127,7 +127,7 @@ export const WEAPONS = [
     id: 'tether',
     key: 'f',
     name: 'Tether',
-    hint: 'Drag from Building A to Building B (or ground) to winch-pull towers head-on into each other!',
+    hint: 'Drag from Building A to Building B — longer spans build up to 3.8× hydraulic whip power!',
     mode: 'tether',
     radius: 3.4,
   },
@@ -138,6 +138,22 @@ export const WEAPONS = [
     hint: 'Hold & sketch a tectonic rift across the city to tear buildings cleanly in two!',
     mode: 'draw-path',
     radius: 2.8,
+  },
+  {
+    id: 'ice',
+    key: 'i',
+    name: 'Ice Bomb',
+    hint: 'Hold to aim cryo blast, release to flash-freeze towers brittle & shatter them like crystal!',
+    mode: 'aim-point',
+    radius: 6.4,
+  },
+  {
+    id: 'gravbomb',
+    key: 'v',
+    name: 'Gravity Bomb',
+    hint: 'Hold to aim gravity dome, release to rip buildings into the sky & Hyper-G SLAM them down!',
+    mode: 'aim-point',
+    radius: 8.5,
   },
 ];
 
@@ -167,6 +183,8 @@ export class WeaponSystem {
     this.tethers = [];
     this.faults = [];
     this.faultDraft = [];
+    this.iceZones = [];
+    this.gravBombs = [];
 
     this.hover = null;
     this.aiming = false;
@@ -194,6 +212,8 @@ export class WeaponSystem {
     this.tethers = [];
     this.faults = [];
     this.faultDraft = [];
+    this.iceZones = [];
+    this.gravBombs = [];
     this.aiming = false;
     this.aimStart = null;
     this.aimCurrent = null;
@@ -214,6 +234,8 @@ export class WeaponSystem {
     this.tethers = [];
     this.faults = [];
     this.faultDraft = [];
+    this.iceZones = [];
+    this.gravBombs = [];
     this.laser.active = false;
     this.saw.active = false;
     this.cannon.active = false;
@@ -785,6 +807,42 @@ export class WeaponSystem {
         power: 860,
       });
       if (this.audio) this.audio.playBeep(320);
+    } else if (id === 'ice') {
+      this.shells.push({
+        kind: 'ice',
+        x: hit.x - 3.0,
+        y: hit.y - 3.0,
+        z: hit.z + 28,
+        tx: hit.x,
+        ty: hit.y,
+        tz: Math.max(0.3, hit.z),
+        t: 0,
+        duration: 0.42,
+        sx: hit.x - 3.0,
+        sy: hit.y - 3.0,
+        sz: hit.z + 28,
+        radius: 6.4,
+        power: 0,
+      });
+      if (this.audio) this.audio.playBeep(1180);
+    } else if (id === 'gravbomb') {
+      this.shells.push({
+        kind: 'gravbomb',
+        x: hit.x - 2.4,
+        y: hit.y - 2.4,
+        z: hit.z + 30,
+        tx: hit.x,
+        ty: hit.y,
+        tz: Math.max(0.3, hit.z),
+        t: 0,
+        duration: 0.46,
+        sx: hit.x - 2.4,
+        sy: hit.y - 2.4,
+        sz: hit.z + 30,
+        radius: 8.5,
+        power: 0,
+      });
+      if (this.audio) this.audio.playBeep(460);
     }
   }
 
@@ -1218,6 +1276,10 @@ export class WeaponSystem {
       if (u >= 1) {
         if (s.kind === 'nuke') {
           this._detonateNuke(s.tx, s.ty, s.tz);
+        } else if (s.kind === 'ice') {
+          this._detonateIceBomb(s.tx, s.ty, s.tz, s.radius);
+        } else if (s.kind === 'gravbomb') {
+          this._detonateGravityBomb(s.tx, s.ty, s.tz, s.radius);
         } else if (s.kind === 'bunker') {
           this.drills.push({
             x: s.tx,
@@ -1499,7 +1561,7 @@ export class WeaponSystem {
       if (m.age > m.duration) this.mushrooms.splice(i, 1);
     }
 
-    // 14. Domino Tether hydraulic demolition cables (tension pull -> inward rip & slam -> snap!)
+    // 14. Domino Tether hydraulic demolition cables (distance-scaled tension pull -> inward whip & slam -> snap!)
     for (let i = this.tethers.length - 1; i >= 0; i--) {
       const t = this.tethers[i];
       t.age += dt;
@@ -1508,51 +1570,63 @@ export class WeaponSystem {
       const len = Math.max(0.5, Math.hypot(dx, dy));
       const nx = dx / len;
       const ny = dy / len;
+      const pwr = t.power || 1.0;
 
       if (!t.snapped) {
         // Phase 1: Hydraulic tension pulls both anchored buildings forcefully toward each other!
         const tension = clamp(t.age / t.pullDur, 0, 1);
         t.tension = tension;
+        const swayAcc = (2.6 + tension * 5.2) * (0.7 + pwr * 0.55);
         if (t.bldgA) {
-          t.bldgA.swayVelX += nx * (2.6 + tension * 4.5) * dt;
-          t.bldgA.swayVelY += ny * (2.6 + tension * 4.5) * dt;
+          t.bldgA.swayVelX += nx * swayAcc * dt;
+          t.bldgA.swayVelY += ny * swayAcc * dt;
         }
         if (t.bldgB) {
-          t.bldgB.swayVelX -= nx * (2.6 + tension * 4.5) * dt;
-          t.bldgB.swayVelY -= ny * (2.6 + tension * 4.5) * dt;
+          t.bldgB.swayVelX -= nx * swayAcc * dt;
+          t.bldgB.swayVelY -= ny * swayAcc * dt;
         }
-        if (Math.random() < 0.45) {
-          this.world.spawnSparks(t.ax, t.ay, t.az, 1, 5.5);
-          this.world.spawnSparks(t.bx, t.by, t.bz, 1, 5.5);
+        if (Math.random() < 0.35 + pwr * 0.16) {
+          this.world.spawnSparks(t.ax, t.ay, t.az, pwr >= 2.2 ? 2 : 1, 5.5 + pwr * 1.4);
+          this.world.spawnSparks(t.bx, t.by, t.bz, pwr >= 2.2 ? 2 : 1, 5.5 + pwr * 1.4);
         }
 
-        // Phase 2: Peak hydraulic yank -> rip anchor floors & topple buildings straight into each other!
+        // Phase 2: Peak hydraulic yank -> rip anchor floors & whip buildings straight into each other!
         if (t.age >= t.pullDur) {
           t.snapped = true;
           t.snapAge = 0;
           let yankedCount = 0;
           if (t.bldgA) {
-            this._yankTetherBuilding(t.bldgA, t.ax, t.ay, t.az, nx, ny);
+            this._yankTetherBuilding(t.bldgA, t.ax, t.ay, t.az, nx, ny, pwr);
             yankedCount++;
           }
           if (t.bldgB && t.bldgB !== t.bldgA) {
-            this._yankTetherBuilding(t.bldgB, t.bx, t.by, t.bz, -nx, -ny);
+            this._yankTetherBuilding(t.bldgB, t.bx, t.by, t.bz, -nx, -ny, pwr);
             yankedCount++;
           }
-          this.world.spawnSparks((t.ax + t.bx) * 0.5, (t.ay + t.by) * 0.5, (t.az + t.bz) * 0.5, 10, 9.0);
+          this.world.spawnSparks(
+            (t.ax + t.bx) * 0.5,
+            (t.ay + t.by) * 0.5,
+            (t.az + t.bz) * 0.5,
+            Math.round(8 + pwr * 4),
+            8.5 + pwr * 1.8
+          );
+          const swR = 4.2 + pwr * 1.6;
           this.world.shockwaves.push({
             x: t.ax, y: t.ay, z: Math.max(0.15, t.az * 0.4),
-            r: 0.2, maxR: 4.8, speed: 18, alpha: 0.85, color: 'vermilion', width: 2.0,
+            r: 0.2, maxR: swR, speed: 18 + pwr * 3, alpha: 0.88, color: 'vermilion', width: 1.8 + pwr * 0.35,
           });
           this.world.shockwaves.push({
             x: t.bx, y: t.by, z: Math.max(0.15, t.bz * 0.4),
-            r: 0.2, maxR: 4.8, speed: 18, alpha: 0.85, color: 'vermilion', width: 2.0,
+            r: 0.2, maxR: swR, speed: 18 + pwr * 3, alpha: 0.88, color: 'vermilion', width: 1.8 + pwr * 0.35,
           });
           if (yankedCount === 2) {
-            this.world.pushEvent('TETHER COLLISION!', true);
+            const label = pwr >= 2.8 ? `HYPER-TETHER · ${pwr.toFixed(1)}×!` : `TETHER COLLISION · ${pwr.toFixed(1)}×!`;
+            this.world.pushEvent(label, true);
+          } else if (yankedCount === 1 && pwr >= 2.0) {
+            this.world.pushEvent(`HYPER-YANK · ${pwr.toFixed(1)}×!`, true);
           }
-          this.camera.addShake(4.2);
-          if (this.audio) this.audio.playTether(true);
+          this.camera.addShake(Math.min(8.5, 3.0 + pwr * 1.5));
+          if (this.audio) this.audio.playTether(true, pwr);
         }
       } else {
         t.snapAge += dt;
@@ -1586,6 +1660,152 @@ export class WeaponSystem {
         f.alpha = clamp(1 - (f.age - (f.lifetime - fadeDur)) / fadeDur, 0, 1);
       }
     }
+
+    // 16. Cryo Ice Bomb Frost Zones (flash freeze -> 0.52s thermal shock shatter -> melting frost patch!)
+    for (let i = this.iceZones.length - 1; i >= 0; i--) {
+      const iz = this.iceZones[i];
+      iz.age += dt;
+      iz.r = Math.min(iz.maxR, iz.r + iz.maxR * 4.4 * dt);
+
+      if (!iz.shattered && iz.age >= iz.shatterAt) {
+        iz.shattered = true;
+        this._shatterIceZone(iz);
+      }
+
+      const fadeDur = 3.5;
+      if (iz.age >= iz.lifetime) {
+        this.iceZones.splice(i, 1);
+      } else if (iz.age > iz.lifetime - fadeDur) {
+        iz.alpha = clamp(1 - (iz.age - (iz.lifetime - fadeDur)) / fadeDur, 0, 1);
+      }
+    }
+
+    // 17. Gravity Bombs (Phase 1: Anti-G vertical lift -> Phase 2: Apex suspend -> Phase 3: HYPER-G SLAM!)
+    for (let i = this.gravBombs.length - 1; i >= 0; i--) {
+      const g = this.gravBombs[i];
+      g.age += dt;
+      const rad = g.radius;
+
+      if (g.age < g.liftDur) {
+        // Phase 1: Rip & float buildings, chunks, debris, cars, and boats straight upward into the sky!
+        const liftT = clamp(g.age / g.liftDur, 0, 1);
+        const targetZ = 12 + liftT * 9;
+
+        for (let k = 0; k < this.world.fallingChunks.length; k++) {
+          const ch = this.world.fallingChunks[k];
+          if (Math.hypot(ch.x - g.x, ch.y - g.y) <= rad * 1.25) {
+            ch.gravLift = 0.22;
+            const pullZ = (targetZ - ch.z) * 2.8;
+            ch.vz = clamp(ch.vz + (pullZ - ch.vz * 1.8) * dt, -3, 14);
+            ch.vx += (g.x - ch.x) * 0.45 * dt;
+            ch.vy += (g.y - ch.y) * 0.45 * dt;
+          }
+        }
+        for (let k = 0; k < this.world.debris.length; k++) {
+          const d = this.world.debris[k];
+          if (Math.hypot(d.x - g.x, d.y - g.y) <= rad * 1.25) {
+            d.gravLift = 0.22;
+            const desiredZ = targetZ + ((k % 7) - 3) * 1.4;
+            d.vz = clamp(d.vz + ((desiredZ - d.z) * 2.6 - d.vz * 1.6) * dt, -4, 15);
+            d.vx += (g.x - d.x) * 0.35 * dt;
+            d.vy += (g.y - d.y) * 0.35 * dt;
+          }
+        }
+        for (let k = 0; k < this.world.city.cars.length; k++) {
+          const car = this.world.city.cars[k];
+          if (!car.alive) continue;
+          if (Math.hypot(car.x - g.x, car.y - g.y) <= rad * 1.2) {
+            car.launched = true;
+            car.vz = clamp(car.vz + (36 - car.vz * 1.6) * dt, -2, 13);
+          }
+        }
+        if (this.world.city.boats) {
+          for (let k = 0; k < this.world.city.boats.length; k++) {
+            const bt = this.world.city.boats[k];
+            if (!bt.alive) continue;
+            if (Math.hypot(bt.x - g.x, bt.y - g.y) <= rad * 1.25) {
+              bt.launched = true;
+              bt.vz = clamp(bt.vz + (34 - bt.vz * 1.6) * dt, -2, 12);
+            }
+          }
+        }
+      } else if (g.age < g.holdDur) {
+        // Phase 2: Brief dramatic zero-G apex hover right before the slam!
+        for (let k = 0; k < this.world.fallingChunks.length; k++) {
+          const ch = this.world.fallingChunks[k];
+          if (Math.hypot(ch.x - g.x, ch.y - g.y) <= rad * 1.35) {
+            ch.gravLift = 0.22;
+            ch.vz *= Math.exp(-7 * dt);
+          }
+        }
+        for (let k = 0; k < this.world.debris.length; k++) {
+          const d = this.world.debris[k];
+          if (Math.hypot(d.x - g.x, d.y - g.y) <= rad * 1.35) {
+            d.gravLift = 0.22;
+            d.vz *= Math.exp(-7 * dt);
+          }
+        }
+      } else if (!g.slammed) {
+        // Phase 3: HYPER-GRAVITY SLAM — drive everything straight down into the pavement!
+        g.slammed = true;
+        for (let k = 0; k < this.world.fallingChunks.length; k++) {
+          const ch = this.world.fallingChunks[k];
+          if (Math.hypot(ch.x - g.x, ch.y - g.y) <= rad * 1.4) {
+            ch.gravLift = 0;
+            ch.vz = -28;
+            ch.angVel = Math.min(2.2, ch.angVel + 0.7);
+          }
+        }
+        for (let k = 0; k < this.world.debris.length; k++) {
+          const d = this.world.debris[k];
+          if (Math.hypot(d.x - g.x, d.y - g.y) <= rad * 1.4) {
+            d.gravLift = 0;
+            d.vz = -30;
+          }
+        }
+        for (let k = 0; k < this.world.city.cars.length; k++) {
+          const car = this.world.city.cars[k];
+          if (car.alive && Math.hypot(car.x - g.x, car.y - g.y) <= rad * 1.35) {
+            car.vz = -22;
+          }
+        }
+        if (this.world.city.boats) {
+          for (let k = 0; k < this.world.city.boats.length; k++) {
+            const bt = this.world.city.boats[k];
+            if (bt.alive && Math.hypot(bt.x - g.x, bt.y - g.y) <= rad * 1.35) {
+              bt.vz = -22;
+            }
+          }
+        }
+
+        // Crushing downward shockwave & pavement slam!
+        this.world.explode(g.x, g.y, 0.4, rad * 0.85, 380, {
+          fireball: false,
+          color: 'violet',
+          ejectSpeed: 6.5,
+          shockScale: 1.75,
+          shockWidth: 3.2,
+          silent: true,
+        });
+        this.world.spawnSparks(g.x, g.y, 0.5, 14, 11.5);
+        this.camera.addShake(7.8);
+        this.world.pushEvent('HYPER-GRAVITY SLAM!', true);
+        if (this.audio) {
+          this.audio.playGravityBomb('slam');
+          this.audio.playCollapse(1.6);
+        }
+      }
+
+      if (g.age >= g.endDur) {
+        this.gravBombs.splice(i, 1);
+      }
+    }
+  }
+
+  computeTetherPower(start, end) {
+    if (!start || !end) return 1.0;
+    const span = Math.hypot(end.x - start.x, end.y - start.y);
+    return clamp(0.8 + span / 15, 0.85, 3.8);
   }
 
   _launchTether(start, end) {
@@ -1622,59 +1842,319 @@ export class WeaponSystem {
     if (bldgA) az = clamp(az, 1.0, Math.max(1.2, bldgA.bounds.maxZ * 0.72));
     if (bldgB) bz = clamp(bz, 1.0, Math.max(1.2, bldgB.bounds.maxZ * 0.72));
 
+    const span = Math.hypot(bx - ax, by - ay);
+    const power = clamp(0.8 + span / 15, 0.85, 3.8);
+    const pullDur = 0.46 + clamp(span / 80, 0, 0.42);
+
     this.tethers.push({
       ax, ay, az,
       bx, by, bz,
       bldgA,
       bldgB,
+      span,
+      power,
       age: 0,
-      pullDur: 0.52,
+      pullDur,
       tension: 0,
       snapped: false,
       snapAge: 0,
     });
-    if (this.audio) this.audio.playTether(false);
+    if (this.audio) this.audio.playTether(false, power);
   }
 
-  _yankTetherBuilding(bldg, ax, ay, az, pullX, pullY) {
+  _yankTetherBuilding(bldg, ax, ay, az, pullX, pullY, power = 1.0) {
     this.world.ensureFractured(bldg);
     const blocks = bldg.blocks;
     const cx = bldg.bounds.cx;
     const cy = bldg.bounds.cy;
-    // Cut low-to-mid pull-side structural columns so the tower hinges cleanly TOWARD the pull direction!
+    // Further tether span = deeper structural shear, heavier damage, and explosive horizontal whip!
     const cutZ = Math.min(az, Math.max(1.4, bldg.bounds.maxZ * 0.34));
-    const dmgScale = bldg.isMegaTower ? 0.52 : 1.0;
+    const dmgScale = (bldg.isMegaTower ? 0.56 : 1.0) * power;
+    const cutBand = 1.75 + Math.max(0, power - 1) * 0.9;
+    const backReach = -0.6 - Math.max(0, power - 1) * 1.1;
+    const ejectSpd = 5.2 + power * 2.2;
 
     for (let i = 0; i < blocks.length; i++) {
       const b = blocks[i];
       if (!b.alive) continue;
       const dz = Math.abs((b.z + b.h * 0.5) - cutZ);
       const alongPull = (b.x - cx) * pullX + (b.y - cy) * pullY;
-      if (dz <= 1.85 && alongPull > -0.6) {
-        b.hp -= 540 * dmgScale;
-        b.scorch = clamp(b.scorch + 0.28, 0, 1);
+      if (dz <= cutBand && alongPull > backReach) {
+        b.hp -= 520 * dmgScale;
+        b.scorch = clamp(b.scorch + 0.24 * power, 0, 1);
         if (b.hp <= 0) {
           this.world.destroyBlock(
             b,
-            pullX * 5.8 + (Math.random() - 0.5) * 1.8,
-            pullY * 5.8 + (Math.random() - 0.5) * 1.8,
-            1.4 + Math.random() * 1.2,
-            false
+            pullX * ejectSpd + (Math.random() - 0.5) * 1.8,
+            pullY * ejectSpd + (Math.random() - 0.5) * 1.8,
+            1.2 + power * 0.55 + Math.random() * 1.0,
+            power >= 2.2
           );
         }
-      } else if (Math.hypot(b.x - ax, b.y - ay, b.z - az) < 2.2) {
-        b.hp -= 420 * dmgScale;
+      } else if (Math.hypot(b.x - ax, b.y - ay, b.z - az) < 2.1 + power * 0.55) {
+        b.hp -= 400 * dmgScale;
         if (b.hp <= 0) {
-          this.world.destroyBlock(b, pullX * 6.5, pullY * 6.5, 1.8, true);
+          this.world.destroyBlock(b, pullX * (ejectSpd + 1.2), pullY * (ejectSpd + 1.2), 1.8, true);
         }
       }
     }
+
     // Place lastImpact on the FAR side so structural topple vector points straight ALONG (pullX, pullY)!
     bldg.lastImpact = { x: cx - pullX * 4, y: cy - pullY * 4, z: cutZ };
-    bldg.swayVelX += pullX * 3.8;
-    bldg.swayVelY += pullY * 3.8;
+    bldg.swayVelX += pullX * (3.6 * power);
+    bldg.swayVelY += pullY * (3.6 * power);
     bldg.dirty = true;
+
+    const prevChunkCount = this.world.fallingChunks.length;
     this.world.solveBuildingStructure(bldg);
+
+    // Impart real distance-scaled lateral whip onto freshly detached tower chunks so they slam head-on!
+    const whipSpd = 1.6 + power * 2.35;
+    for (let k = prevChunkCount; k < this.world.fallingChunks.length; k++) {
+      const ch = this.world.fallingChunks[k];
+      if (ch.buildingId === bldg.id) {
+        ch.vx = clamp(ch.vx + pullX * whipSpd, -13.0, 13.0);
+        ch.vy = clamp(ch.vy + pullY * whipSpd, -13.0, 13.0);
+        ch.vz += 0.4 + power * 0.35;
+        ch.angVel = Math.min(2.2, ch.angVel + 0.25 * power);
+        ch.tetherWhip = 0.85;
+      }
+    }
+  }
+
+  _detonateIceBomb(x, y, z, radius) {
+    this.iceZones.push({
+      x, y, z: 0.04,
+      r: 0.5,
+      maxR: radius,
+      age: 0,
+      shatterAt: 0.52,
+      shattered: false,
+      lifetime: 13.5,
+      alpha: 1.0,
+      seed: Math.floor(Math.random() * 1e6),
+    });
+    if (this.iceZones.length > 10) this.iceZones.shift();
+
+    const freezeR = radius * 1.15;
+    let frozenCount = 0;
+
+    // Flash-freeze every building inside the cryo dome: quench fires, frost cyan-white, make ultra-brittle!
+    forEachSectorBuilding(this.world.city, x - freezeR - 1, x + freezeR + 1, y - freezeR - 1, y + freezeR + 1, (bldg) => {
+      if (!this.world.buildingIntersectsSphere(bldg, x, y, z + 3, freezeR + 2.5)) return;
+      this.world.ensureFractured(bldg);
+      const blocks = bldg.blocks;
+      for (let i = 0; i < blocks.length; i++) {
+        const b = blocks[i];
+        if (!b.alive) continue;
+        const dXY = Math.hypot(b.x - x, b.y - y);
+        if (dXY <= freezeR && b.z <= z + radius * 2.2) {
+          const factor = clamp(1 - dXY / (freezeR * 1.1), 0.35, 1.0);
+          b.frozen = Math.max(b.frozen || 0, factor);
+          b.burn = 0;
+          b.scorch *= 0.35;
+          // Brittle embrittlement: slash HP down to 25% max so frozen concrete/steel shatters like glass!
+          b.hp = Math.min(b.hp, b.maxHp * (0.22 + (1 - factor) * 0.16));
+          frozenCount++;
+        }
+      }
+    });
+
+    // Freeze falling chunks & debris mid-air in brief cryo-stasis!
+    for (let i = 0; i < this.world.fallingChunks.length; i++) {
+      const ch = this.world.fallingChunks[i];
+      if (Math.hypot(ch.x - x, ch.y - y) <= freezeR * 1.1) {
+        ch.cryoPause = 0.55;
+        for (let k = 0; k < ch.blocks.length; k++) {
+          ch.blocks[k].frozen = 1.0;
+        }
+      }
+    }
+    for (let i = 0; i < this.world.debris.length; i++) {
+      const d = this.world.debris[i];
+      if (Math.hypot(d.x - x, d.y - y) <= freezeR * 1.1) {
+        d.cryoPause = 0.55;
+        d.frozen = 1.0;
+      }
+    }
+    // Stall cars & boats briefly on black ice
+    for (let i = 0; i < this.world.city.cars.length; i++) {
+      const car = this.world.city.cars[i];
+      if (car.alive && Math.hypot(car.x - x, car.y - y) <= freezeR) {
+        car.vx *= 0.2;
+        car.vy *= 0.2;
+      }
+    }
+
+    // Crisp cyan shockwave + ice crystal burst!
+    this.world.shockwaves.push({
+      x, y, z: Math.max(0.1, z),
+      r: 0.3, maxR: radius * 1.35, speed: 24, alpha: 0.92, color: 'cyan', width: 2.6,
+    });
+    for (let i = 0; i < 18; i++) {
+      const ang = (i / 18) * Math.PI * 2 + Math.random() * 0.2;
+      const spd = 2.5 + Math.random() * 6.5;
+      this.world.spawnParticle({
+        kind: 'ice',
+        x: x + Math.cos(ang) * 0.8,
+        y: y + Math.sin(ang) * 0.8,
+        z: Math.max(0.25, z + Math.random() * 2.4),
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        vz: 1.5 + Math.random() * 3.8,
+        size: 0.22 + Math.random() * 0.22,
+        life: 0.65 + Math.random() * 0.55,
+        maxLife: 1.2,
+      });
+    }
+
+    if (frozenCount >= 8) {
+      this.world.pushEvent('FLASH FREEZE!', false);
+    }
+    this.camera.addShake(2.8);
+    if (this.audio) this.audio.playCryo(false);
+  }
+
+  _shatterIceZone(iz) {
+    const shatterR = iz.maxR * 0.84;
+    const affected = new Set();
+    let shattered = 0;
+
+    // Thermal-shock snap: shatters brittle frozen core & base columns into crystalline shards!
+    forEachSectorBuilding(this.world.city, iz.x - shatterR - 1, iz.x + shatterR + 1, iz.y - shatterR - 1, iz.y + shatterR + 1, (bldg) => {
+      if (!bldg.fractured) return;
+      const blocks = bldg.blocks;
+      const dmgMult = bldg.isMegaTower ? 0.52 : 1.0;
+      for (let i = 0; i < blocks.length; i++) {
+        const b = blocks[i];
+        if (!b.alive || (b.frozen || 0) < 0.2) continue;
+        const dx = b.x - iz.x;
+        const dy = b.y - iz.y;
+        const dXY = Math.hypot(dx, dy);
+        if (dXY > shatterR) continue;
+
+        const norm = clamp(1 - dXY / (shatterR * 1.05), 0.15, 1.0);
+        // Shatter frozen inner structural blocks & lower floors cleanly
+        if (dXY <= shatterR * 0.65 || b.gz <= 3 || Math.random() < norm * 0.55) {
+          b.hp -= 190 * norm * dmgMult;
+          affected.add(b.buildingId);
+          if (b.hp <= 0) {
+            const invD = dXY > 0.1 ? 1 / dXY : 1;
+            this.world.destroyBlock(
+              b,
+              dx * invD * (3.8 + norm * 4.5) + (Math.random() - 0.5) * 1.6,
+              dy * invD * (3.8 + norm * 4.5) + (Math.random() - 0.5) * 1.6,
+              1.6 + norm * 3.0,
+              true
+            );
+            shattered++;
+          }
+        }
+      }
+    });
+
+    for (const bId of affected) {
+      const bldg = this.world.city.buildings.get(bId);
+      if (bldg) {
+        bldg.lastImpact = { x: iz.x, y: iz.y, z: 1.0 };
+        bldg.dirty = true;
+      }
+    }
+
+    this.world.shockwaves.push({
+      x: iz.x, y: iz.y, z: 0.15,
+      r: 0.3, maxR: iz.maxR * 1.15, speed: 28, alpha: 0.85, color: 'cyan', width: 2.0,
+    });
+    if (shattered >= 6) {
+      this.world.pushEvent('CRYO SHATTER!', false);
+    }
+    this.camera.addShake(3.4);
+    if (this.audio) this.audio.playCryo(true);
+  }
+
+  _detonateGravityBomb(x, y, z, radius) {
+    this.gravBombs.push({
+      x, y, z: 0.08,
+      radius,
+      age: 0,
+      liftDur: 1.45,
+      holdDur: 1.78,
+      slammed: false,
+      endDur: 2.35,
+    });
+    if (this.gravBombs.length > 6) this.gravBombs.shift();
+
+    // Shear base floors inside the dome so entire cohesive skyscraper sections rip off & levitate!
+    const ripR = radius * 0.88;
+    forEachSectorBuilding(this.world.city, x - ripR - 1, x + ripR + 1, y - ripR - 1, y + ripR + 1, (bldg) => {
+      if (!this.world.buildingIntersectsSphere(bldg, x, y, 2.0, ripR + 1.5)) return;
+      this.world.ensureFractured(bldg);
+      const blocks = bldg.blocks;
+      const dmgMult = bldg.isMegaTower ? 0.45 : 1.0;
+      let hitAny = false;
+      for (let i = 0; i < blocks.length; i++) {
+        const b = blocks[i];
+        if (!b.alive || b.gz > 1) continue;
+        if (Math.hypot(b.x - x, b.y - y) <= ripR) {
+          b.hp -= 540 * dmgMult;
+          hitAny = true;
+          if (b.hp <= 0) {
+            this.world.destroyBlock(
+              b,
+              (Math.random() - 0.5) * 1.8,
+              (Math.random() - 0.5) * 1.8,
+              6.5 + Math.random() * 4.5,
+              false
+            );
+          }
+        }
+      }
+      if (hitAny) {
+        bldg.lastImpact = { x, y, z: 0.5 };
+        bldg.dirty = true;
+        const prevChunks = this.world.fallingChunks.length;
+        this.world.solveBuildingStructure(bldg);
+        for (let k = prevChunks; k < this.world.fallingChunks.length; k++) {
+          const ch = this.world.fallingChunks[k];
+          ch.gravLift = 0.4;
+          ch.vz = 7.5 + Math.random() * 3.5;
+          ch.angVel = (Math.random() - 0.5) * 0.4;
+        }
+      }
+    });
+
+    // Lift settled ground rubble back into floating debris inside the anti-gravity dome!
+    for (let i = this.world.rubble.length - 1; i >= 0; i--) {
+      const r = this.world.rubble[i];
+      if (Math.hypot(r.x - x, r.y - y) <= radius) {
+        this.world.spawnDebris({
+          x: r.x, y: r.y, z: Math.max(0.3, r.z + 0.3),
+          w: r.w, d: r.d, h: Math.max(0.32, r.h * 1.5),
+          vx: (Math.random() - 0.5) * 1.5,
+          vy: (Math.random() - 0.5) * 1.5,
+          vz: 8.5 + Math.random() * 4.5,
+          rx: 0, ry: 0, rz: r.yaw || 0,
+          vrx: (Math.random() - 0.5) * 3,
+          vry: (Math.random() - 0.5) * 3,
+          vrz: (Math.random() - 0.5) * 3,
+          material: r.material,
+          scorch: r.scorch,
+          burn: 0,
+          heavy: false,
+          gravLift: 0.4,
+          sourceBuilding: -1,
+        });
+        this.world.rubble.splice(i, 1);
+      }
+    }
+
+    this.world.shockwaves.push({
+      x, y, z: 0.12,
+      r: 0.4, maxR: radius * 1.15, speed: 22, alpha: 0.9, color: 'violet', width: 2.6,
+    });
+    this.world.pushEvent('ANTI-GRAVITY LIFT!', false);
+    this.camera.addShake(3.2);
+    if (this.audio) this.audio.playGravityBomb('lift');
   }
 
   _launchFaultLine(draft, start, end) {
