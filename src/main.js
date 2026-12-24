@@ -133,9 +133,9 @@ function buildWeaponDock() {
     btn.type = 'button';
     btn.className = 'weapon-btn';
     btn.dataset.weapon = w.id;
-    btn.title = `${w.name} (${w.key}) — ${w.hint}`;
+    btn.title = w.key ? `${w.name} (${w.key}) — ${w.hint}` : `${w.name} — ${w.hint}`;
     btn.innerHTML = `
-      <span class="weapon-key">${w.key}</span>
+      ${w.key ? `<span class="weapon-key">${w.key}</span>` : ''}
       <span class="weapon-icon">${WEAPON_ICONS[w.id]}</span>
       <span class="weapon-label">${w.name}</span>
     `;
@@ -675,7 +675,7 @@ window.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   keys.add(k);
 
-  const weaponMatch = WEAPONS.find((w) => w.key === k);
+  const weaponMatch = WEAPONS.find((w) => w.key && w.key === k);
   if (weaponMatch) {
     selectWeapon(weaponMatch.id);
   } else if (k === 'h') {

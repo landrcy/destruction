@@ -1516,16 +1516,20 @@ export class DestructionWorld {
         }
       }
 
+      const preVz = ch.vz;
       ch.x += ch.vx * dt;
       ch.y += ch.vy * dt;
       ch.z += ch.vz * dt;
 
-      // Prevent pivot from sinking below street level while upper tower is still swinging down,
-      // then let it crush smoothly down once the slab slams nearly flat onto the street!
+      // Let fast-falling chunks crush through their touching bottom floors on impact instead of freezing intact!
+      // Slow/resting pivots still sit cleanly on the street while tipping over.
       const pivotOnIsland = Math.abs(ch.x) <= WORLD_HALF + 1.2 && Math.abs(ch.y) <= WORLD_HALF + 1.2;
       if (pivotOnIsland && ch.z < 0.28) {
         if (ch.angle >= Math.PI * 0.44) {
           ch.z -= 2.2 * dt;
+        } else if (preVz < -4.2) {
+          // Fast vertical slam: let kinetic energy pancake the touching bottom blocks cleanly!
+          ch.vz *= 0.68;
         } else {
           ch.z = 0.28;
           if (ch.vz < 0) ch.vz *= -0.08;
@@ -1556,19 +1560,24 @@ export class DestructionWorld {
 
         const onIsland = Math.abs(wx) <= WORLD_HALF + 1.2 && Math.abs(wy) <= WORLD_HALF + 1.2;
 
-        // Block linear velocity = v + omega x r (strictly clamped so tall tips crumble heavily instead of launching!)
+        // Block linear velocity = v + omega x r (use pre-clamp preVz so fast ground hits register immediately!)
         const bvx = clamp(ch.vx + ch.axisY * ch.angVel * rz, -12, 12);
         const bvy = clamp(ch.vy - ch.axisX * ch.angVel * rz, -12, 12);
-        const bvz = clamp(ch.vz + (ch.axisX * ry - ch.axisY * rx) * ch.angVel, -14, 6);
+        const rawBvz = preVz + (ch.axisX * ry - ch.axisY * rx) * ch.angVel;
+        const bvz = clamp(rawBvz, -24, 6);
+        const downSpeed = Math.max(0, -rawBvz);
 
-        // 1. Ground slam -> mark chunk impacted (reveals fractured cube outlines!) & shatter edge into colliding debris + dust!
-        if (onIsland && wz <= cb.h * 0.48) {
+        // 1. Ground contact -> any touching block breaks IMMEDIATELY if falling with speed (or penetrating street),
+        //    so bottom/corner impacts crush progressively without waiting for the entire chunk to land!
+        const crushReach = downSpeed >= 4.0 ? clamp((downSpeed - 3.6) * 0.14, 0.22, 1.15) : 0;
+        if (onIsland && wz <= cb.h * (0.5 + crushReach)) {
           cb.alive = false;
           ch.aliveCount--;
           ch.impacted = true;
           if (ch.aliveSet) ch.aliveSet.delete(packGridKey(cb.gx, cb.gy, cb.gz));
           groundImpacts++;
 
+          const spread = 1.8 + Math.min(2.6, downSpeed * 0.16);
           if (cb.exterior || k % spawnStride === 0) {
             this.spawnDebris({
               x: wx,
@@ -1577,9 +1586,9 @@ export class DestructionWorld {
               w: cb.w * 0.84,
               d: cb.d * 0.84,
               h: cb.h * 0.8,
-              vx: clamp(bvx * 0.28, -5.8, 5.8) + (Math.random() - 0.5) * 2.2,
-              vy: clamp(bvy * 0.28, -5.8, 5.8) + (Math.random() - 0.5) * 2.2,
-              vz: clamp(Math.abs(bvz) * 0.16 + 0.65 + Math.random() * 0.9, 0.7, 3.6),
+              vx: clamp(bvx * 0.28, -5.8, 5.8) + (Math.random() - 0.5) * spread,
+              vy: clamp(bvy * 0.28, -5.8, 5.8) + (Math.random() - 0.5) * spread,
+              vz: clamp(Math.abs(bvz) * 0.14 + 0.65 + Math.random() * 0.9, 0.7, 3.8),
               rx: (Math.random() - 0.5) * 0.5,
               ry: (Math.random() - 0.5) * 0.5,
               rz: (Math.random() - 0.5) * 0.5,
@@ -1588,6 +1597,7 @@ export class DestructionWorld {
               vrz: (Math.random() - 0.5) * 3.5,
               material: cb.material,
               scorch: cb.scorch,
+              frozen: cb.frozen || 0,
               burn: 0,
               heavy: true,
               sourceBuilding: ch.buildingId,
@@ -1639,7 +1649,7 @@ export class DestructionWorld {
               vz: 1.0 + Math.random() * 1.3,
               rx: 0, ry: 0, rz: 0,
               vrx: (Math.random() - 0.5) * 4.2, vry: (Math.random() - 0.5) * 4.2, vrz: (Math.random() - 0.5) * 3.5,
-              material: cb.material, scorch: cb.scorch, burn: 0, heavy: true, sourceBuilding: ch.buildingId,
+              material: cb.material, scorch: cb.scorch, frozen: cb.frozen || 0, burn: 0, heavy: true, sourceBuilding: ch.buildingId,
             });
             this.spawnDust(
               wx, wy, wz,
@@ -1651,6 +1661,10 @@ export class DestructionWorld {
       }
 
       if (groundImpacts > 0) {
+        // Crushed bottom blocks absorb impact energy smoothly so fast falls pancake progressively!
+        if (ch.vz < -2.0) {
+          ch.vz *= Math.max(0.55, 1 - groundImpacts * 0.045);
+        }
         if (groundImpacts >= 3) {
           this.shockwaves.push({
             x: ch._comX ?? ch.x,

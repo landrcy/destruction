@@ -125,7 +125,7 @@ export const WEAPONS = [
   },
   {
     id: 'tether',
-    key: 'f',
+    key: '',
     name: 'Tether',
     hint: 'Drag from Building A to Building B — longer spans build up to 3.8× hydraulic whip power!',
     mode: 'tether',
@@ -133,7 +133,7 @@ export const WEAPONS = [
   },
   {
     id: 'fault',
-    key: 'g',
+    key: '',
     name: 'Fault Line',
     hint: 'Hold & sketch a tectonic rift across the city to tear buildings cleanly in two!',
     mode: 'draw-path',
@@ -141,7 +141,7 @@ export const WEAPONS = [
   },
   {
     id: 'ice',
-    key: 'i',
+    key: '',
     name: 'Ice Bomb',
     hint: 'Hold to aim cryo blast, release to flash-freeze towers brittle & shatter them like crystal!',
     mode: 'aim-point',
@@ -149,7 +149,7 @@ export const WEAPONS = [
   },
   {
     id: 'gravbomb',
-    key: 'v',
+    key: '',
     name: 'Gravity Bomb',
     hint: 'Hold to aim gravity dome, release to rip buildings into the sky & Hyper-G SLAM them down!',
     mode: 'aim-point',
