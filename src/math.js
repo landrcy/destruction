@@ -32,9 +32,9 @@ export class IsoCamera {
 
     // Isometric elevation angle (~35 deg -> clean top + 2 side facades)
     this.pitch = 0.58;
-    this.zoom = 11.5;
-    this.targetZoom = 11.5;
-    this.minZoom = 4.6;
+    this.zoom = 10.2;
+    this.targetZoom = 10.2;
+    this.minZoom = 3.2;
     this.maxZoom = 48;
 
     this.width = 1280;
@@ -63,7 +63,7 @@ export class IsoCamera {
     const minDim = Math.min(width, height);
     if (!this._initializedZoom) {
       this._initializedZoom = true;
-      const base = clamp(minDim / 74, 7.0, 12.2);
+      const base = clamp(minDim / 80, 6.4, 10.6);
       this.zoom = base;
       this.targetZoom = base;
     }
@@ -86,7 +86,16 @@ export class IsoCamera {
     this.targetCy = 0;
     this.targetYaw = Math.PI * 0.25;
     const minDim = Math.min(this.width, this.height);
-    this.targetZoom = clamp(minDim / 74, 7.0, 12.2);
+    this.targetZoom = clamp(minDim / 80, 6.4, 10.6);
+  }
+
+  panToWorld(wx, wy, immediate = false) {
+    this.targetCx = clamp(wx, -84, 84);
+    this.targetCy = clamp(wy, -84, 84);
+    if (immediate) {
+      this.cx = this.targetCx;
+      this.cy = this.targetCy;
+    }
   }
 
   panByScreenDelta(dx, dy) {
@@ -95,8 +104,8 @@ export class IsoCamera {
     const dry = -dy / (scale * this.sinP);
     const dwx = drx * this.cosY + dry * this.sinY;
     const dwy = -drx * this.sinY + dry * this.cosY;
-    this.targetCx = clamp(this.targetCx + dwx, -48, 48);
-    this.targetCy = clamp(this.targetCy + dwy, -48, 48);
+    this.targetCx = clamp(this.targetCx + dwx, -84, 84);
+    this.targetCy = clamp(this.targetCy + dwy, -84, 84);
     this.cx = this.targetCx;
     this.cy = this.targetCy;
   }

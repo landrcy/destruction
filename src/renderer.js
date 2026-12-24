@@ -91,6 +91,14 @@ const FACE_NX = [3, 0, 4, 7];
 const FACE_PY = [2, 3, 7, 6];
 const FACE_NY = [0, 1, 5, 4];
 
+// Neighbor-aware silhouette face descriptors for smooth non-grid falling building groups
+const CF_PZ = { idx: FACE_PZ, n: [0, 0, 1], e: [[0, -1, 0], [1, 0, 0], [0, 1, 0], [-1, 0, 0]] };
+const CF_NZ = { idx: FACE_NZ, n: [0, 0, -1], e: [[-1, 0, 0], [0, 1, 0], [1, 0, 0], [0, -1, 0]] };
+const CF_PX = { idx: FACE_PX, n: [1, 0, 0], e: [[0, 0, -1], [0, 1, 0], [0, 0, 1], [0, -1, 0]] };
+const CF_NX = { idx: FACE_NX, n: [-1, 0, 0], e: [[0, 0, -1], [0, -1, 0], [0, 0, 1], [0, 1, 0]] };
+const CF_PY = { idx: FACE_PY, n: [0, 1, 0], e: [[0, 0, -1], [-1, 0, 0], [0, 0, 1], [1, 0, 0]] };
+const CF_NY = { idx: FACE_NY, n: [0, -1, 0], e: [[0, 0, -1], [1, 0, 0], [0, 0, 1], [-1, 0, 0]] };
+
 // Pre-allocated scratch buffers (zero per-frame GC in hot render loops)
 const _debX = new Float64Array(8);
 const _debY = new Float64Array(8);
@@ -310,11 +318,24 @@ export class IsoRenderer {
       pushDraw('debris', camera.depth(d.x, d.y, d.z), d, 0, 0, 0);
     }
 
-    // Minimalist street cars
+    // Minimalist street cars (frustum-culled for 156x156 world!)
     for (let i = 0; i < world.city.cars.length; i++) {
       const c = world.city.cars[i];
       if (!c.alive) continue;
+      camera.proj(c.x, c.y, c.z + 0.16);
+      if (camera.px < -30 || camera.px > w + 30 || camera.py < -30 || camera.py > h + 30) continue;
       pushDraw('car', camera.depth(c.x, c.y, c.z + 0.16), c, 0, 0, 0);
+    }
+
+    // Minimalist river boats (frustum-culled!)
+    if (world.city.boats) {
+      for (let i = 0; i < world.city.boats.length; i++) {
+        const bt = world.city.boats[i];
+        if (!bt.alive) continue;
+        camera.proj(bt.x, bt.y, bt.z + 0.25);
+        if (camera.px < -45 || camera.px > w + 45 || camera.py < -45 || camera.py > h + 45) continue;
+        pushDraw('boat', camera.depth(bt.x, bt.y, bt.z + 0.25), bt, 0, 0, 0);
+      }
     }
 
     // Falling shells / meteors / bunker drills
@@ -368,6 +389,9 @@ export class IsoRenderer {
           break;
         case 'car':
           this._drawCar(ctx, item.obj, camera, theme, lineScale);
+          break;
+        case 'boat':
+          this._drawBoat(ctx, item.obj, camera, theme, lineScale);
           break;
         case 'shell':
           this._drawShell(ctx, item.obj, camera, theme);
@@ -448,21 +472,30 @@ export class IsoRenderer {
   _drawDraftingGrid(ctx, camera, theme) {
     ctx.strokeStyle = theme.grid;
     ctx.lineWidth = 1;
-    const span = WORLD_HALF + 14;
-    const step = 5;
+    const step = 6;
+    const halfSpan = Math.min(WORLD_HALF + 20, Math.ceil((camera.width + camera.height) / Math.max(4, camera.zoom) * 0.58));
+    const cx = Math.round(camera.cx / step) * step;
+    const cy = Math.round(camera.cy / step) * step;
+    const xMin = cx - halfSpan, xMax = cx + halfSpan;
+    const yMin = cy - halfSpan, yMax = cy + halfSpan;
+
     ctx.beginPath();
-    for (let i = -span; i <= span; i += step) {
-      camera.proj(i, -span, 0); ctx.moveTo(camera.px, camera.py);
-      camera.proj(i, span, 0); ctx.lineTo(camera.px, camera.py);
-      camera.proj(-span, i, 0); ctx.moveTo(camera.px, camera.py);
-      camera.proj(span, i, 0); ctx.lineTo(camera.px, camera.py);
+    for (let x = xMin; x <= xMax; x += step) {
+      camera.proj(x, yMin, 0); ctx.moveTo(camera.px, camera.py);
+      camera.proj(x, yMax, 0); ctx.lineTo(camera.px, camera.py);
+    }
+    for (let y = yMin; y <= yMax; y += step) {
+      camera.proj(xMin, y, 0); ctx.moveTo(camera.px, camera.py);
+      camera.proj(xMax, y, 0); ctx.lineTo(camera.px, camera.py);
     }
     ctx.stroke();
   }
 
   _drawCityBase(ctx, city, camera, theme) {
     const S = WORLD_HALF + 1.0;
-    const thick = 1.45;
+    const thick = 1.65;
+    const w = camera.width;
+    const h = camera.height;
 
     const p00 = camera.project(-S, -S, 0);
     const p10 = camera.project(S, -S, 0);
@@ -508,86 +541,98 @@ export class IsoRenderer {
     ctx.save();
     ctx.clip();
 
-    for (const pk of city.parks) {
-      this._fillQuad(ctx, camera, pk.minX, pk.minY, pk.maxX, pk.maxY, 0, theme.park, theme.inkSoft, 0.9);
+    // Frustum-culled suburban lawns & civic parks
+    const padPark = 14 * camera.zoom + 80;
+    for (let i = 0; i < city.parks.length; i++) {
+      const pk = city.parks[i];
+      camera.proj((pk.minX + pk.maxX) * 0.5, (pk.minY + pk.maxY) * 0.5, 0);
+      if (camera.px < -padPark || camera.px > w + padPark || camera.py < -padPark || camera.py > h + padPark) continue;
+      this._fillQuad(ctx, camera, pk.minX, pk.minY, pk.maxX, pk.maxY, 0, theme.park, theme.inkSoft, 0.85);
     }
 
-    for (const r of city.roads) {
+    // Roads (batched road dashes in ONE stroke!)
+    for (let i = 0; i < city.roads.length; i++) {
+      const r = city.roads[i];
       const hw = r.width * 0.5;
       if (r.axis === 'x') {
-        this._fillQuad(ctx, camera, r.pos - hw, -S, r.pos + hw, S, 0, theme.road, theme.inkSoft, 0.8);
-        const a = camera.project(r.pos, -S, 0);
-        const b = camera.project(r.pos, S, 0);
-        ctx.save();
-        ctx.setLineDash([5, 6]);
-        ctx.strokeStyle = theme.roadLine;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.stroke();
-        ctx.restore();
+        this._fillQuad(ctx, camera, r.pos - hw, -S, r.pos + hw, S, 0, theme.road, theme.inkSoft, 0.75);
       } else {
-        this._fillQuad(ctx, camera, -S, r.pos - hw, S, r.pos + hw, 0, theme.road, theme.inkSoft, 0.8);
-        const a = camera.project(-S, r.pos, 0);
-        const b = camera.project(S, r.pos, 0);
-        ctx.save();
-        ctx.setLineDash([5, 6]);
-        ctx.strokeStyle = theme.roadLine;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.stroke();
-        ctx.restore();
+        this._fillQuad(ctx, camera, -S, r.pos - hw, S, r.pos + hw, 0, theme.road, theme.inkSoft, 0.75);
       }
     }
 
-    if (city.river.enabled) {
-      const hw = city.river.width * 0.5;
-      const pos = city.river.pos;
-      if (city.river.axis === 'x') {
-        this._fillQuad(ctx, camera, pos - hw, -S, pos + hw, S, 0, theme.water, theme.ink, 1.1);
-        ctx.strokeStyle = theme.waterRipple;
-        ctx.lineWidth = 1;
-        for (let y = -S + 1; y < S; y += 2.6) {
-          const shift = Math.sin(this.time * 1.6 + y) * 0.25;
-          const a = camera.project(pos - 0.6 + shift, y, 0);
-          const b = camera.project(pos + 0.6 + shift, y + 0.9, 0);
-          ctx.beginPath();
-          ctx.moveTo(a.x, a.y);
-          ctx.lineTo(b.x, b.y);
-          ctx.stroke();
-        }
-      } else {
-        this._fillQuad(ctx, camera, -S, pos - hw, S, pos + hw, 0, theme.water, theme.ink, 1.1);
-        ctx.strokeStyle = theme.waterRipple;
-        ctx.lineWidth = 1;
-        for (let x = -S + 1; x < S; x += 2.6) {
-          const shift = Math.sin(this.time * 1.6 + x) * 0.25;
-          const a = camera.project(x, pos - 0.6 + shift, 0);
-          const b = camera.project(x + 0.9, pos + 0.6 + shift, 0);
-          ctx.beginPath();
-          ctx.moveTo(a.x, a.y);
-          ctx.lineTo(b.x, b.y);
-          ctx.stroke();
+    if (camera.zoom > 5.5) {
+      ctx.save();
+      ctx.setLineDash([5, 6]);
+      ctx.strokeStyle = theme.roadLine;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let i = 0; i < city.roads.length; i++) {
+        const r = city.roads[i];
+        if (r.axis === 'x') {
+          camera.proj(r.pos, -S, 0); ctx.moveTo(camera.px, camera.py);
+          camera.proj(r.pos, S, 0); ctx.lineTo(camera.px, camera.py);
+        } else {
+          camera.proj(-S, r.pos, 0); ctx.moveTo(camera.px, camera.py);
+          camera.proj(S, r.pos, 0); ctx.lineTo(camera.px, camera.py);
         }
       }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Multiple procedural Rivers + ONE batched frustum-culled ripple pass!
+    const riverList = city.rivers && city.rivers.length > 0 ? city.rivers : city.river && city.river.enabled ? [city.river] : [];
+    for (let ri = 0; ri < riverList.length; ri++) {
+      const rv = riverList[ri];
+      const hw = rv.width * 0.5;
+      const pos = rv.pos;
+      if (rv.axis === 'x') {
+        this._fillQuad(ctx, camera, pos - hw, -S, pos + hw, S, 0, theme.water, theme.ink, 1.15);
+      } else {
+        this._fillQuad(ctx, camera, -S, pos - hw, S, pos + hw, 0, theme.water, theme.ink, 1.15);
+      }
+    }
+
+    if (riverList.length > 0) {
+      ctx.strokeStyle = theme.waterRipple;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let ri = 0; ri < riverList.length; ri++) {
+        const rv = riverList[ri];
+        const pos = rv.pos;
+        if (rv.axis === 'x') {
+          for (let y = -S + 1.5; y < S; y += 3.2) {
+            const shift = Math.sin(this.time * 1.6 + y) * 0.28;
+            camera.proj(pos - 0.65 + shift, y, 0);
+            if (camera.px < -40 || camera.px > w + 40 || camera.py < -40 || camera.py > h + 40) continue;
+            ctx.moveTo(camera.px, camera.py);
+            camera.proj(pos + 0.65 + shift, y + 1.0, 0);
+            ctx.lineTo(camera.px, camera.py);
+          }
+        } else {
+          for (let x = -S + 1.5; x < S; x += 3.2) {
+            const shift = Math.sin(this.time * 1.6 + x) * 0.28;
+            camera.proj(x, pos - 0.65 + shift, 0);
+            if (camera.px < -40 || camera.px > w + 40 || camera.py < -40 || camera.py > h + 40) continue;
+            ctx.moveTo(camera.px, camera.py);
+            camera.proj(x + 1.0, pos + 0.65 + shift, 0);
+            ctx.lineTo(camera.px, camera.py);
+          }
+        }
+      }
+      ctx.stroke();
     }
 
     ctx.restore();
   }
 
   _fillQuad(ctx, camera, x0, y0, x1, y1, z, fill, stroke = null, lw = 1) {
-    const a = camera.project(x0, y0, z);
-    const b = camera.project(x1, y0, z);
-    const c = camera.project(x1, y1, z);
-    const d = camera.project(x0, y1, z);
     ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-    ctx.lineTo(c.x, c.y);
-    ctx.lineTo(d.x, d.y);
+    camera.proj(x0, y0, z); ctx.moveTo(camera.px, camera.py);
+    camera.proj(x1, y0, z); ctx.lineTo(camera.px, camera.py);
+    camera.proj(x1, y1, z); ctx.lineTo(camera.px, camera.py);
+    camera.proj(x0, y1, z); ctx.lineTo(camera.px, camera.py);
     ctx.closePath();
     if (fill) {
       ctx.fillStyle = fill;
@@ -639,17 +684,24 @@ export class IsoRenderer {
     ctx.globalAlpha = 1;
   }
 
-  // Single-pass batched ground shadows (ONE beginPath + ONE fill + zero allocations!)
+  // Single-pass batched, frustum-culled ground shadows (ONE beginPath + ONE fill + zero allocations!)
   _drawGroundShadows(ctx, city, camera, theme) {
     ctx.fillStyle = theme.shadow;
     const sunDx = 0.42;
     const sunDy = 0.28;
     const limit = WORLD_HALF + 0.8;
+    const w = camera.width;
+    const h = camera.height;
     const bldgList = city.buildingList;
 
     ctx.beginPath();
     for (let bi = 0; bi < bldgList.length; bi++) {
       const bldg = bldgList[bi];
+      const bd = bldg.bounds;
+      camera.proj(bd.cx + bd.maxZ * sunDx * 0.5, bd.cy + bd.maxZ * sunDy * 0.5, 0);
+      const pad = (Math.max(bd.maxX - bd.minX, bd.maxY - bd.minY) + bd.maxZ * 0.6) * camera.zoom + 70;
+      if (camera.px < -pad || camera.px > w + pad || camera.py < -pad || camera.py > h + pad) continue;
+
       if (!bldg.fractured) {
         const tiers = bldg.tiers;
         for (let ti = 0; ti < tiers.length; ti++) {
@@ -1105,7 +1157,8 @@ export class IsoRenderer {
     if (fadeAlpha < 0.99) ctx.globalAlpha = 1;
   }
 
-  // Zero-alloc rotated block belonging to a cohesive toppling building section (reuses ch._mat!)
+  // Zero-alloc rotated block belonging to a cohesive toppling building section:
+  // Smooth silhouette-only outlines (no internal cube black grid!) until it collides with ground/building/group!
   _drawChunkBlock(ctx, cb, ch, wx, wy, wz, camera, vd, theme, lineScale) {
     const mat = MATERIALS[cb.material] || MATERIALS.concrete;
     const pal = mat[this.themeName];
@@ -1114,10 +1167,11 @@ export class IsoRenderer {
     const m10 = m[3], m11 = m[4], m12 = m[5];
     const m20 = m[6], m21 = m[7], m22 = m[8];
 
-    // Slight 1.018 scale overlap keeps adjacent blocks sealed into a cohesive architectural slab
-    const dw = cb.w * 1.018;
-    const dd = cb.d * 1.018;
-    const dh = cb.h * 1.018;
+    // Slight 1.03 overlap seals adjacent faces smoothly into one solid architectural mass when un-impacted
+    const padScale = ch.impacted ? 1.0 : 1.032;
+    const dw = cb.w * padScale;
+    const dd = cb.d * padScale;
+    const dh = cb.h * padScale;
     for (let i = 0; i < 8; i++) {
       const v = CUBE_VERTS[i];
       const lx = v[0] * dw;
@@ -1133,20 +1187,69 @@ export class IsoRenderer {
     }
 
     ctx.strokeStyle = theme.ink;
-    ctx.lineWidth = 1.05 * lineScale;
+    ctx.lineWidth = 1.15 * lineScale;
     const scorch = cb.scorch;
 
     const dotZ = m02 * vd.x + m12 * vd.y + m22 * vd.z;
-    if (dotZ > 0.01) this._drawDebrisFace(ctx, FACE_PZ, m02, m12, m22, pal, theme, scorch);
-    else if (dotZ < -0.01) this._drawDebrisFace(ctx, FACE_NZ, -m02, -m12, -m22, pal, theme, scorch);
+    if (dotZ > 0.01) this._drawChunkFace(ctx, CF_PZ, m02, m12, m22, cb, ch, pal, theme, scorch);
+    else if (dotZ < -0.01) this._drawChunkFace(ctx, CF_NZ, -m02, -m12, -m22, cb, ch, pal, theme, scorch);
 
     const dotX = m00 * vd.x + m10 * vd.y + m20 * vd.z;
-    if (dotX > 0.01) this._drawDebrisFace(ctx, FACE_PX, m00, m10, m20, pal, theme, scorch);
-    else if (dotX < -0.01) this._drawDebrisFace(ctx, FACE_NX, -m00, -m10, -m20, pal, theme, scorch);
+    if (dotX > 0.01) this._drawChunkFace(ctx, CF_PX, m00, m10, m20, cb, ch, pal, theme, scorch);
+    else if (dotX < -0.01) this._drawChunkFace(ctx, CF_NX, -m00, -m10, -m20, cb, ch, pal, theme, scorch);
 
     const dotY = m01 * vd.x + m11 * vd.y + m21 * vd.z;
-    if (dotY > 0.01) this._drawDebrisFace(ctx, FACE_PY, m01, m11, m21, pal, theme, scorch);
-    else if (dotY < -0.01) this._drawDebrisFace(ctx, FACE_NY, -m01, -m11, -m21, pal, theme, scorch);
+    if (dotY > 0.01) this._drawChunkFace(ctx, CF_PY, m01, m11, m21, cb, ch, pal, theme, scorch);
+    else if (dotY < -0.01) this._drawChunkFace(ctx, CF_NY, -m01, -m11, -m21, cb, ch, pal, theme, scorch);
+  }
+
+  _drawChunkFace(ctx, desc, nx, ny, nz, cb, ch, pal, theme, scorch) {
+    const aliveSet = ch.aliveSet;
+    const gx = cb.gx, gy = cb.gy, gz = cb.gz;
+    const fn = desc.n;
+    const fn0 = fn[0], fn1 = fn[1], fn2 = fn[2];
+
+    // Skip hidden internal faces completely if adjacent block in chunk is still alive!
+    if (aliveSet && aliveSet.has(packGridKey(gx + fn0, gy + fn1, gz + fn2))) {
+      return;
+    }
+
+    const shadeColor = nz > 0.45 ? pal.top : nx * 0.5 - ny * 0.5 > 0 ? pal.left : pal.right;
+    const idx = desc.idx;
+    const i0 = idx[0], i1 = idx[1], i2 = idx[2], i3 = idx[3];
+    ctx.beginPath();
+    ctx.moveTo(_debX[i0], _debY[i0]);
+    ctx.lineTo(_debX[i1], _debY[i1]);
+    ctx.lineTo(_debX[i2], _debY[i2]);
+    ctx.lineTo(_debX[i3], _debY[i3]);
+    ctx.closePath();
+    ctx.fillStyle = scorch > 0.02 ? mixHex(shadeColor, theme.scorch, scorch * 0.65) : shadeColor;
+    ctx.fill();
+
+    // After colliding with ground, building, or another falling group: show full fractured cube outlines!
+    if (ch.impacted || !aliveSet) {
+      ctx.stroke();
+      return;
+    }
+
+    // While falling smoothly as an intact group: draw ONLY outer silhouette boundary edges (zero internal cube grid!)
+    const edges = desc.e;
+    let hasAny = false;
+    ctx.beginPath();
+    for (let k = 0; k < 4; k++) {
+      const ed = edges[k];
+      const ex = ed[0], ey = ed[1], ez = ed[2];
+      const hasCoplanar = aliveSet.has(packGridKey(gx + ex, gy + ey, gz + ez));
+      const hasStep = hasCoplanar && aliveSet.has(packGridKey(gx + ex + fn0, gy + ey + fn1, gz + ez + fn2));
+      if (!hasCoplanar || hasStep) {
+        const va = idx[k];
+        const vb = idx[(k + 1) & 3];
+        ctx.moveTo(_debX[va], _debY[va]);
+        ctx.lineTo(_debX[vb], _debY[vb]);
+        hasAny = true;
+      }
+    }
+    if (hasAny) ctx.stroke();
   }
 
   // Zero-allocation 3D tumbling debris prism (single 3x3 Euler matrix instead of 14x rotatePoint3D!)
@@ -1268,6 +1371,76 @@ export class IsoRenderer {
     ctx.beginPath();
     ctx.moveTo(t00x, t00y); ctx.lineTo(t10x, t10y); ctx.lineTo(t11x, t11y); ctx.lineTo(t01x, t01y);
     ctx.closePath(); ctx.fill(); ctx.stroke();
+  }
+
+  // Minimalist architectural block boat (ferry, barge, or speedboat) with crisp wake
+  _drawBoat(ctx, b, camera, theme, lineScale) {
+    const isBarge = b.kind === 'barge';
+    const isSpeed = b.kind === 'speedboat';
+    const len = isBarge ? 1.8 : isSpeed ? 0.95 : 1.35;
+    const wid = isBarge ? 0.72 : isSpeed ? 0.44 : 0.6;
+    const hHull = isBarge ? 0.34 : 0.28;
+
+    const w = b.axis === 'x' ? wid : len;
+    const d = b.axis === 'x' ? len : wid;
+    const bob = b.launched ? 0 : Math.sin(this.time * 2.8 + b.bobPhase) * 0.03;
+    const z0 = b.z + bob;
+    const z1 = z0 + hHull;
+
+    // Subtle water wake chevron behind boat when cruising
+    if (!b.launched) {
+      const wakeBack = (len * 0.5 + 0.2) * b.dir;
+      const wakeTail = (len * 0.5 + (isSpeed ? 1.35 : 0.85)) * b.dir;
+      const wx0 = b.axis === 'x' ? b.x : b.x - wakeBack;
+      const wy0 = b.axis === 'x' ? b.y - wakeBack : b.y;
+      const wxL = b.axis === 'x' ? b.x - wid * 0.55 : b.x - wakeTail;
+      const wyL = b.axis === 'x' ? b.y - wakeTail : b.y - wid * 0.55;
+      const wxR = b.axis === 'x' ? b.x + wid * 0.55 : b.x - wakeTail;
+      const wyR = b.axis === 'x' ? b.y - wakeTail : b.y + wid * 0.55;
+      ctx.strokeStyle = theme.waterRipple;
+      ctx.lineWidth = 1.05 * lineScale;
+      ctx.beginPath();
+      camera.proj(wxL, wyL, 0.02); ctx.moveTo(camera.px, camera.py);
+      camera.proj(wx0, wy0, 0.02); ctx.lineTo(camera.px, camera.py);
+      camera.proj(wxR, wyR, 0.02); ctx.lineTo(camera.px, camera.py);
+      ctx.stroke();
+    }
+
+    const drawBox = (x0, y0, x1, y1, bz0, bz1, fill) => {
+      camera.proj(x0, y0, bz1); const t00x = camera.px, t00y = camera.py;
+      camera.proj(x1, y0, bz1); const t10x = camera.px, t10y = camera.py;
+      camera.proj(x1, y1, bz1); const t11x = camera.px, t11y = camera.py;
+      camera.proj(x0, y1, bz1); const t01x = camera.px, t01y = camera.py;
+      camera.proj(x1, y1, bz0); const b11x = camera.px, b11y = camera.py;
+      camera.proj(x1, y0, bz0); const b10x = camera.px, b10y = camera.py;
+      camera.proj(x0, y1, bz0); const b01x = camera.px, b01y = camera.py;
+
+      ctx.fillStyle = fill;
+      ctx.beginPath();
+      ctx.moveTo(t10x, t10y); ctx.lineTo(t11x, t11y); ctx.lineTo(b11x, b11y); ctx.lineTo(b10x, b10y);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(t11x, t11y); ctx.lineTo(t01x, t01y); ctx.lineTo(b01x, b01y); ctx.lineTo(b11x, b11y);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(t00x, t00y); ctx.lineTo(t10x, t10y); ctx.lineTo(t11x, t11y); ctx.lineTo(t01x, t01y);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+    };
+
+    ctx.strokeStyle = theme.ink;
+    ctx.lineWidth = 0.9 * lineScale;
+    const hullFill = isBarge ? (this.themeName === 'light' ? '#d4d8dd' : '#2a303a') : b.tone === 'accent' ? theme.carAccent : theme.carFill;
+    drawBox(b.x - w * 0.5, b.y - d * 0.5, b.x + w * 0.5, b.y + d * 0.5, z0, z1, hullFill);
+
+    // Crisp minimalist deckhouse / cabin block on top!
+    if (!isSpeed) {
+      const cw = w * (isBarge ? 0.62 : 0.66);
+      const cd = d * (isBarge ? 0.55 : 0.56);
+      const cabFill = isBarge ? theme.carAccent : theme.carFill;
+      drawBox(b.x - cw * 0.5, b.y - cd * 0.5, b.x + cw * 0.5, b.y + cd * 0.5, z1, z1 + (isBarge ? 0.26 : 0.32), cabFill);
+    }
   }
 
   _drawShell(ctx, s, camera, theme) {

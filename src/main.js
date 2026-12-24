@@ -1,6 +1,6 @@
 // Main App Controller — Loop, Rewind Time Mode, Hold-to-Aim, Camera Input & Megacity Lifecycle
 import { IsoCamera, clamp } from './math.js';
-import { generateCity, CITY_PRESETS } from './city.js';
+import { generateCity, CITY_PRESETS, WORLD_HALF } from './city.js';
 import { DestructionWorld } from './physics.js';
 import { SoundEngine } from './audio.js';
 import { WeaponSystem, WEAPONS } from './weapons.js';
@@ -13,6 +13,8 @@ const renderer = new IsoRenderer(canvas);
 
 let presetIndex = 0;
 let currentSeed = Math.floor(1000 + Math.random() * 9000);
+let includeTaipei101 = true;
+let panMode = false;
 let city = null;
 let world = null;
 let weapons = null;
@@ -31,6 +33,7 @@ let panLastY = 0;
 let activePointers = new Map();
 let pinchStartDist = 0;
 let pinchStartZoom = 14;
+let minimapDragging = false;
 
 // DOM refs
 const elPreset = document.getElementById('city-preset');
@@ -41,12 +44,17 @@ const elProgress = document.getElementById('stat-bar-fill');
 const elHint = document.getElementById('weapon-hint');
 const elC4Bar = document.getElementById('c4-actions');
 const elC4Count = document.getElementById('c4-count');
+const elPanBtn = document.getElementById('btn-pan');
+const el101Btn = document.getElementById('btn-101');
 const elTimeBtn = document.getElementById('btn-time');
 const elRewindBtn = document.getElementById('btn-rewind');
 const elRewindBadge = document.getElementById('rewind-badge');
 const elThemeBtn = document.getElementById('btn-theme');
 const elAudioBtn = document.getElementById('btn-audio');
 const elDock = document.getElementById('weapon-dock');
+const elMinimap = document.getElementById('minimap-canvas');
+const minimapCtx = elMinimap ? elMinimap.getContext('2d') : null;
+const elMinimapZone = document.getElementById('minimap-zone');
 
 // Crisp minimalist architectural line-art icons for all 15 weapons
 const WEAPON_ICONS = {
@@ -67,12 +75,40 @@ const WEAPON_ICONS = {
   nuke: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M5 10a7 4.5 0 0 1 14 0c0 1.8-2.2 3-5 3.3V19h-4v-5.7C7.2 13 5 11.8 5 10z"/><path d="M6 20h12"/></svg>`,
 };
 
+function setPanMode(next) {
+  panMode = !!next;
+  canvas.classList.toggle('pan-mode', panMode);
+  if (!panMode) canvas.classList.remove('grabbing');
+  if (elPanBtn) {
+    elPanBtn.classList.toggle('accent', panMode);
+    elPanBtn.setAttribute('aria-pressed', panMode ? 'true' : 'false');
+  }
+  if (panMode && weapons) {
+    weapons.aiming = false;
+    weapons.laser.active = false;
+    weapons.saw.active = false;
+    weapons.cannon.active = false;
+    weapons.hover = null;
+    audio.stopLaser();
+    elHint.textContent = 'PAN MODE: Left-drag anywhere or use the World Map to explore Town, Rivers & Suburbs (press H or pick a weapon to fire)';
+  } else if (weapons) {
+    elHint.textContent = weapons.getActiveWeapon().hint;
+  }
+}
+
+function update101Button() {
+  if (!el101Btn) return;
+  el101Btn.classList.toggle('accent', includeTaipei101);
+  el101Btn.setAttribute('aria-pressed', includeTaipei101 ? 'true' : 'false');
+  el101Btn.textContent = includeTaipei101 ? '101 TOWER: ON' : '101 TOWER: OFF';
+}
+
 function loadCity(seed, presetIdx) {
   currentSeed = seed;
   presetIndex = presetIdx % CITY_PRESETS.length;
   const preset = CITY_PRESETS[presetIndex];
   stopRewindMode();
-  city = generateCity(currentSeed, preset.id);
+  city = generateCity(currentSeed, preset.id, { taipei101: includeTaipei101 });
   world = new DestructionWorld(city, audio);
   if (!weapons) {
     weapons = new WeaponSystem(world, camera, audio);
@@ -81,6 +117,7 @@ function loadCity(seed, presetIdx) {
   }
   elPreset.textContent = preset.label;
   elSeed.textContent = `#${currentSeed}`;
+  update101Button();
   updateHUD(true);
 }
 
@@ -107,6 +144,7 @@ function buildWeaponDock() {
 }
 
 function selectWeapon(id) {
+  if (panMode) setPanMode(false);
   weapons.setWeapon(id);
   const w = weapons.getActiveWeapon();
   elHint.textContent = w.hint;
@@ -138,6 +176,157 @@ function formatMoney(v) {
   return '$0';
 }
 
+function getZoneLabel(wx, wy) {
+  if (city && city.rivers) {
+    for (const rv of city.rivers) {
+      const d = rv.axis === 'x' ? Math.abs(wx - rv.pos) : Math.abs(wy - rv.pos);
+      if (d <= rv.width * 0.85) return 'RIVER';
+    }
+  }
+  const dist = Math.hypot(wx, wy);
+  if (dist < 24) return 'DOWNTOWN';
+  if (dist < 46) return 'TOWN';
+  return 'SUBURBS';
+}
+
+function renderMinimap() {
+  if (!minimapCtx || !world || !city) return;
+  const ctx = minimapCtx;
+  const W = elMinimap.width;
+  const H = elMinimap.height;
+  const pad = 6;
+  const span = WORLD_HALF * 2;
+  const inner = W - pad * 2;
+  const scale = inner / span;
+  const dark = theme === 'dark';
+
+  const toX = (wx) => pad + (wx + WORLD_HALF) * scale;
+  const toY = (wy) => pad + (wy + WORLD_HALF) * scale;
+
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = dark ? '#14171f' : '#f3f2ec';
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle suburban outer lawn tint + town/downtown zoning rings
+  ctx.fillStyle = dark ? '#18241d' : '#e6efe4';
+  ctx.fillRect(pad, pad, inner, inner);
+
+  ctx.fillStyle = dark ? '#1a1e28' : '#f5f4ef';
+  ctx.beginPath();
+  ctx.arc(W * 0.5, H * 0.5, 46 * scale, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = dark ? 'rgba(229,231,235,0.12)' : 'rgba(22,23,26,0.12)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(W * 0.5, H * 0.5, 24 * scale, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Parks & lawns
+  ctx.fillStyle = dark ? '#1f3326' : '#d5e5d2';
+  for (let i = 0; i < city.parks.length; i++) {
+    const p = city.parks[i];
+    ctx.fillRect(
+      toX(p.minX),
+      toY(p.minY),
+      Math.max(1.5, (p.maxX - p.minX) * scale),
+      Math.max(1.5, (p.maxY - p.minY) * scale)
+    );
+  }
+
+  // Rivers
+  ctx.fillStyle = dark ? '#1d3244' : '#bfd6e6';
+  for (let i = 0; i < city.rivers.length; i++) {
+    const rv = city.rivers[i];
+    if (rv.axis === 'x') {
+      ctx.fillRect(toX(rv.pos - rv.width * 0.5), pad, Math.max(3, rv.width * scale), inner);
+    } else {
+      ctx.fillRect(pad, toY(rv.pos - rv.width * 0.5), inner, Math.max(3, rv.width * scale));
+    }
+  }
+
+  // Standing buildings
+  const bList = city.buildingList;
+  for (let i = 0; i < bList.length; i++) {
+    const b = bList[i];
+    if (b.blueprint && b.blueprint.kind === 'tree') continue;
+    let hasAlive = !b.fractured;
+    if (!hasAlive) {
+      for (let j = 0; j < b.blocks.length; j++) {
+        if (b.blocks[j].alive) {
+          hasAlive = true;
+          break;
+        }
+      }
+    }
+    if (!hasAlive) continue;
+    const bd = b.bounds;
+    const bx = toX(bd.minX);
+    const by = toY(bd.minY);
+    const bw = Math.max(1.8, (bd.maxX - bd.minX) * scale);
+    const bh = Math.max(1.8, (bd.maxY - bd.minY) * scale);
+    if (b.isMegaTower) {
+      ctx.fillStyle = dark ? '#5eead4' : '#0f766e';
+      ctx.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
+    } else if (b.blueprint && b.blueprint.kind === 'house') {
+      ctx.fillStyle = dark ? '#64748b' : '#7b807c';
+      ctx.fillRect(bx, by, bw, bh);
+    } else {
+      ctx.fillStyle = dark ? '#9ca3af' : '#2c2f36';
+      ctx.fillRect(bx, by, bw, bh);
+    }
+  }
+
+  // Moving boats on rivers
+  ctx.fillStyle = dark ? '#f87171' : '#dc2626';
+  for (let i = 0; i < city.boats.length; i++) {
+    const bt = city.boats[i];
+    if (!bt.alive) continue;
+    ctx.fillRect(toX(bt.x) - 1, toY(bt.y) - 1, 2.2, 2.2);
+  }
+
+  // Camera ground viewport quad (rotates live with Q/E!)
+  const c0 = camera.screenToPlane(0, 0, 0);
+  const c1 = camera.screenToPlane(camera.width, 0, 0);
+  const c2 = camera.screenToPlane(camera.width, camera.height, 0);
+  const c3 = camera.screenToPlane(0, camera.height, 0);
+  ctx.strokeStyle = dark ? '#f87171' : '#ef4444';
+  ctx.fillStyle = dark ? 'rgba(248,113,113,0.12)' : 'rgba(239,68,68,0.10)';
+  ctx.lineWidth = 1.25;
+  ctx.beginPath();
+  ctx.moveTo(toX(c0.x), toY(c0.y));
+  ctx.lineTo(toX(c1.x), toY(c1.y));
+  ctx.lineTo(toX(c2.x), toY(c2.y));
+  ctx.lineTo(toX(c3.x), toY(c3.y));
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Camera center crosshair dot
+  const cxm = toX(camera.cx);
+  const cym = toY(camera.cy);
+  ctx.fillStyle = dark ? '#f87171' : '#ef4444';
+  ctx.beginPath();
+  ctx.arc(cxm, cym, 2.3, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (elMinimapZone) {
+    elMinimapZone.textContent = getZoneLabel(camera.cx, camera.cy);
+  }
+}
+
+function panFromMinimapEvent(e) {
+  if (!elMinimap) return;
+  const rect = elMinimap.getBoundingClientRect();
+  const pad = 6;
+  const nx = clamp((e.clientX - rect.left - pad) / (rect.width - pad * 2), 0, 1);
+  const ny = clamp((e.clientY - rect.top - pad) / (rect.height - pad * 2), 0, 1);
+  const wx = (nx - 0.5) * WORLD_HALF * 2;
+  const wy = (ny - 0.5) * WORLD_HALF * 2;
+  camera.panToWorld(wx, wy, true);
+  renderMinimap();
+}
+
 let lastHudTick = 0;
 function updateHUD(force = false) {
   const now = performance.now();
@@ -162,6 +351,8 @@ function updateHUD(force = false) {
   if (rew) {
     elRewindBadge.textContent = `◀◀ REWINDING · ${world.getHistorySeconds().toFixed(1)}s`;
   }
+
+  renderMinimap();
 }
 
 function setTheme(next) {
@@ -169,6 +360,7 @@ function setTheme(next) {
   document.documentElement.dataset.theme = theme;
   renderer.setTheme(theme);
   elThemeBtn.textContent = theme === 'dark' ? 'PAPER' : 'INK';
+  renderMinimap();
   try {
     localStorage.setItem('destruction-theme', theme);
   } catch (_) {}
@@ -185,6 +377,20 @@ function cycleTimeScale() {
 }
 
 // Button listeners
+if (elPanBtn) {
+  elPanBtn.addEventListener('click', () => {
+    setPanMode(!panMode);
+  });
+}
+
+if (el101Btn) {
+  el101Btn.addEventListener('click', () => {
+    audio.unlock();
+    includeTaipei101 = !includeTaipei101;
+    loadCity(currentSeed, presetIndex);
+  });
+}
+
 document.getElementById('btn-new').addEventListener('click', () => {
   audio.unlock();
   const nextSeed = Math.floor(1000 + Math.random() * 9000);
@@ -233,6 +439,45 @@ document.getElementById('btn-c4-clear').addEventListener('click', () => {
   weapons.clearC4();
 });
 
+// Minimap & Zoom/Center controls
+if (elMinimap) {
+  elMinimap.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    elMinimap.setPointerCapture(e.pointerId);
+    minimapDragging = true;
+    panFromMinimapEvent(e);
+  });
+  elMinimap.addEventListener('pointermove', (e) => {
+    if (!minimapDragging) return;
+    e.stopPropagation();
+    panFromMinimapEvent(e);
+  });
+  const endMinimapDrag = () => {
+    minimapDragging = false;
+  };
+  elMinimap.addEventListener('pointerup', endMinimapDrag);
+  elMinimap.addEventListener('pointercancel', endMinimapDrag);
+}
+
+const elZoomOut = document.getElementById('btn-zoom-out');
+const elCenter = document.getElementById('btn-center');
+const elZoomIn = document.getElementById('btn-zoom-in');
+if (elZoomOut) {
+  elZoomOut.addEventListener('click', () => {
+    camera.targetZoom = clamp(camera.targetZoom * 0.78, camera.minZoom, camera.maxZoom);
+  });
+}
+if (elCenter) {
+  elCenter.addEventListener('click', () => {
+    camera.resetView();
+  });
+}
+if (elZoomIn) {
+  elZoomIn.addEventListener('click', () => {
+    camera.targetZoom = clamp(camera.targetZoom * 1.28, camera.minZoom, camera.maxZoom);
+  });
+}
+
 // Canvas pointer / touch interaction
 function getCanvasCoords(e) {
   const rect = canvas.getBoundingClientRect();
@@ -267,10 +512,11 @@ canvas.addEventListener('pointerdown', (e) => {
     return;
   }
 
-  if (e.button === 2 || e.button === 1 || e.shiftKey) {
+  if (e.button === 2 || e.button === 1 || e.shiftKey || (e.button === 0 && panMode)) {
     isPanning = true;
     panLastX = pt.x;
     panLastY = pt.y;
+    canvas.classList.add('grabbing');
     canvas.style.cursor = 'grabbing';
     return;
   }
@@ -310,6 +556,8 @@ canvas.addEventListener('pointermove', (e) => {
     return;
   }
 
+  if (panMode) return;
+
   // Defer raycast to 1x per animation frame so high-polling mice never stutter!
   hoverScreenX = pt.x;
   hoverScreenY = pt.y;
@@ -320,9 +568,11 @@ function handlePointerEnd(e) {
   activePointers.delete(e.pointerId);
   if (isPanning) {
     isPanning = false;
-    canvas.style.cursor = 'crosshair';
+    canvas.classList.remove('grabbing');
+    canvas.style.cursor = '';
     return;
   }
+  if (panMode) return;
   if (activePointers.size === 0) {
     const pt = getCanvasCoords(e);
     const hit = camera.raycast(pt.x, pt.y, world.city.buildingList);
@@ -360,6 +610,12 @@ window.addEventListener('keydown', (e) => {
   const weaponMatch = WEAPONS.find((w) => w.key === k);
   if (weaponMatch) {
     selectWeapon(weaponMatch.id);
+  } else if (k === 'h') {
+    setPanMode(!panMode);
+  } else if (k === 'b') {
+    audio.unlock();
+    includeTaipei101 = !includeTaipei101;
+    loadCity(currentSeed, presetIndex);
   } else if (k === 'q') {
     camera.rotateStep(-1);
   } else if (k === 'e') {
@@ -428,14 +684,14 @@ function loop(now) {
   if (keys.has('a') || keys.has('arrowleft')) panX += 1;
   if (keys.has('d') || keys.has('arrowright')) panX -= 1;
   if (panX !== 0 || panY !== 0) {
-    camera.panByScreenDelta(panX * 480 * rawDt, panY * 480 * rawDt);
+    camera.panByScreenDelta(panX * 620 * rawDt, panY * 620 * rawDt);
     hoverDirty = true;
   }
 
   camera.update(rawDt);
 
   // At most 1 hover raycast per frame!
-  if (hoverDirty && hoverScreenX !== null && !isPanning) {
+  if (hoverDirty && hoverScreenX !== null && !isPanning && !panMode) {
     hoverDirty = false;
     const hit = camera.raycast(hoverScreenX, hoverScreenY, world.city.buildingList);
     weapons.onPointerMove(hit);

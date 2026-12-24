@@ -1272,7 +1272,7 @@ export class WeaponSystem {
         }
       }
 
-      if (r.age > 5.4 || r.energy <= 0 || Math.hypot(r.x, r.y) > 64) {
+      if (r.age > 7.5 || r.energy <= 0 || Math.hypot(r.x, r.y) > 115) {
         this.rams.splice(i, 1);
       }
     }
