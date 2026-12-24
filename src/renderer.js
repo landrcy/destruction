@@ -1,6 +1,6 @@
 // Minimalist Architectural Isometric Vector Renderer
-// Lazy-fracture intact proxy rendering, batched shadows, zero-alloc int keys & live aim overlays
-import { clamp, rotatePoint3D } from './math.js';
+// Lazy-fracture intact proxy rendering, batched shadows, zero-alloc hot loops & live aim overlays
+import { clamp } from './math.js';
 import { MATERIALS, WORLD_HALF } from './city.js';
 import { packGridKey } from './physics.js';
 
@@ -60,7 +60,7 @@ const THEMES = {
 };
 
 function mixHex(hexA, hexB, t) {
-  if (t <= 0.01) return hexA;
+  if (t <= 0.02) return hexA;
   if (t >= 0.99) return hexB;
   const a = parseInt(hexA.slice(1), 16);
   const b = parseInt(hexB.slice(1), 16);
@@ -83,14 +83,45 @@ const CUBE_VERTS = [
   [-0.5, 0.5, 0.5],
 ];
 
-const CUBE_FACES = [
-  { idx: [4, 5, 6, 7], n: [0, 0, 1] },
-  { idx: [0, 3, 2, 1], n: [0, 0, -1] },
-  { idx: [1, 2, 6, 5], n: [1, 0, 0] },
-  { idx: [3, 0, 4, 7], n: [-1, 0, 0] },
-  { idx: [2, 3, 7, 6], n: [0, 1, 0] },
-  { idx: [0, 1, 5, 4], n: [0, -1, 0] },
-];
+// Face vertex indices for [+Z, -Z, +X, -X, +Y, -Y]
+const FACE_PZ = [4, 5, 6, 7];
+const FACE_NZ = [0, 3, 2, 1];
+const FACE_PX = [1, 2, 6, 5];
+const FACE_NX = [3, 0, 4, 7];
+const FACE_PY = [2, 3, 7, 6];
+const FACE_NY = [0, 1, 5, 4];
+
+// Pre-allocated scratch buffers (zero per-frame GC in hot render loops)
+const _debX = new Float64Array(8);
+const _debY = new Float64Array(8);
+const _rubTopX = new Float64Array(4);
+const _rubTopY = new Float64Array(4);
+const _rubBotX = new Float64Array(4);
+const _rubBotY = new Float64Array(4);
+
+const CRATER_SEGS = 12;
+const CRATER_COS = new Float64Array(CRATER_SEGS);
+const CRATER_SIN = new Float64Array(CRATER_SEGS);
+const CRATER_ANG3 = new Float64Array(CRATER_SEGS);
+for (let s = 0; s < CRATER_SEGS; s++) {
+  const ang = (s / CRATER_SEGS) * Math.PI * 2;
+  CRATER_COS[s] = Math.cos(ang);
+  CRATER_SIN[s] = Math.sin(ang);
+  CRATER_ANG3[s] = ang * 3;
+}
+
+function sameFootprintPair(a, b) {
+  return (
+    b &&
+    b.alive &&
+    b.buildingId === a.buildingId &&
+    !!b.collapsing === !!a.collapsing &&
+    Math.abs((b.sagZ || 0) - (a.sagZ || 0)) < 0.08 &&
+    Math.abs(b.w - a.w) < 0.08 &&
+    Math.abs(b.d - a.d) < 0.08 &&
+    Math.abs(b.h - a.h) < 0.08
+  );
+}
 
 export class IsoRenderer {
   constructor(canvas) {
@@ -98,6 +129,8 @@ export class IsoRenderer {
     this.ctx = canvas.getContext('2d');
     this.themeName = 'light';
     this.time = 0;
+    this._drawPool = [];
+    this._drawList = [];
   }
 
   setTheme(name) {
@@ -108,13 +141,17 @@ export class IsoRenderer {
     this.time += dt;
     const ctx = this.ctx;
     const theme = THEMES[this.themeName];
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = camera.width;
     const h = camera.height;
+    // Cap DPR at 1.5x (1.25x on ultra-large screens) — cuts Retina CPU fill cost by 44-75% while staying razor sharp
+    const maxDpr = w * h > 1600000 ? 1.25 : 1.5;
+    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
 
-    if (this.canvas.width !== Math.round(w * dpr) || this.canvas.height !== Math.round(h * dpr)) {
-      this.canvas.width = Math.round(w * dpr);
-      this.canvas.height = Math.round(h * dpr);
+    const targetW = Math.round(w * dpr);
+    const targetH = Math.round(h * dpr);
+    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+      this.canvas.width = targetW;
+      this.canvas.height = targetH;
     }
 
     ctx.save();
@@ -143,24 +180,35 @@ export class IsoRenderer {
     // 6. Ground-pass aim contour
     this._drawAimPreview(ctx, weapons, camera, theme, true);
 
-    // 7. Painter's-order depth queue:
-    //    Intact buildings push ONLY 1-4 proxy tiers (10x-20x faster!),
-    //    Fractured buildings push occluded-culled & frustum-culled blocks!
-    const drawList = [];
+    // 7. Painter's-order depth queue using pooled entries (zero per-frame queue allocations!)
+    const drawList = this._drawList;
+    const drawPool = this._drawPool;
+    drawList.length = 0;
+    let poolIdx = 0;
+
+    const pushDraw = (kind, depth, obj, x, y, z) => {
+      let item;
+      if (poolIdx < drawPool.length) {
+        item = drawPool[poolIdx++];
+      } else {
+        item = { kind: '', depth: 0, obj: null, x: 0, y: 0, z: 0 };
+        drawPool.push(item);
+        poolIdx++;
+      }
+      item.kind = kind;
+      item.depth = depth;
+      item.obj = obj;
+      item.x = x;
+      item.y = y;
+      item.z = z;
+      drawList.push(item);
+    };
+
     const vd = camera.viewDir();
     const xOut = vd.x >= 0 ? 1 : -1;
     const yOut = vd.y >= 0 ? 1 : -1;
     const blockGrid = world.blockGrid;
-
-    const sameFootprint = (a, b) =>
-      b &&
-      b.alive &&
-      b.buildingId === a.buildingId &&
-      !!b.collapsing === !!a.collapsing &&
-      Math.abs((b.sagZ || 0) - (a.sagZ || 0)) < 0.08 &&
-      Math.abs(b.w - a.w) < 0.08 &&
-      Math.abs(b.d - a.d) < 0.08 &&
-      Math.abs(b.h - a.h) < 0.08;
+    let blockDrawCount = 0;
 
     const bldgList = world.city.buildingList;
     for (let bi = 0; bi < bldgList.length; bi++) {
@@ -169,9 +217,9 @@ export class IsoRenderer {
       if (!bldg.fractured) {
         // Ultra-fast intact architectural proxy tiers!
         const bd = bldg.bounds;
-        const cp = camera.project(bd.cx, bd.cy, bd.cz);
+        camera.proj(bd.cx, bd.cy, bd.cz);
         const pad = Math.max(bd.maxX - bd.minX, bd.maxY - bd.minY, bd.maxZ) * camera.zoom + 90;
-        if (cp.x < -pad || cp.x > w + pad || cp.y < -pad || cp.y > h + pad) continue;
+        if (camera.px < -pad || camera.px > w + pad || camera.py < -pad || camera.py > h + pad) continue;
 
         const tiers = bldg.tiers;
         for (let ti = 0; ti < tiers.length; ti++) {
@@ -179,130 +227,100 @@ export class IsoRenderer {
           const tcx = (t.x0 + t.x1) * 0.5;
           const tcy = (t.y0 + t.y1) * 0.5;
           const tcz = (t.z0 + t.z1) * 0.5;
-          drawList.push({
-            kind: 'proxy',
-            depth: camera.depth(tcx, tcy, tcz),
-            obj: t,
-          });
+          pushDraw('proxy', camera.depth(tcx, tcy, tcz), t, 0, 0, 0);
         }
         continue;
       }
 
       // Fractured building: render visible exterior voxel blocks with integer-key occlusion culling
       const blocks = bldg.blocks;
+      const swayX = bldg.swayX;
+      const swayY = bldg.swayY;
       for (let i = 0; i < blocks.length; i++) {
         const b = blocks[i];
         if (!b.alive) continue;
 
         const nbUp = blockGrid.get(packGridKey(b.gx, b.gy, b.gz + 1));
-        if (sameFootprint(b, nbUp)) {
+        if (sameFootprintPair(b, nbUp)) {
           const nbX = blockGrid.get(packGridKey(b.gx + xOut, b.gy, b.gz));
           const nbY = blockGrid.get(packGridKey(b.gx, b.gy + yOut, b.gz));
-          if (sameFootprint(b, nbX) && sameFootprint(b, nbY)) {
+          if (sameFootprintPair(b, nbX) && sameFootprintPair(b, nbY)) {
             continue;
           }
         }
 
         const swayScale = b.gz * 0.11;
-        const sx = b.x + (b.sagX || 0) + bldg.swayX * swayScale;
-        const sy = b.y + (b.sagY || 0) + bldg.swayY * swayScale;
+        const sx = b.x + (b.sagX || 0) + swayX * swayScale;
+        const sy = b.y + (b.sagY || 0) + swayY * swayScale;
         const sz = Math.max(0, b.z + (b.sagZ || 0));
 
-        const sp = camera.project(sx, sy, sz + b.h * 0.5);
-        if (sp.x < -75 || sp.x > w + 75 || sp.y < -90 || sp.y > h + 90) continue;
+        camera.proj(sx, sy, sz + b.h * 0.5);
+        if (camera.px < -75 || camera.px > w + 75 || camera.py < -90 || camera.py > h + 90) continue;
 
         const jitter =
           b.buckling > 0 || (b.collapsing && b.collapseTimer < 0.12)
             ? Math.sin(this.time * 75 + b.id) * 0.045
             : 0;
         const depth = camera.depth(sx, sy, sz + b.h * 0.5);
-        drawList.push({
-          kind: 'block',
-          depth,
-          obj: b,
-          x: sx + jitter,
-          y: sy - jitter,
-          z: sz,
-        });
+        pushDraw('block', depth, b, sx + jitter, sy - jitter, sz);
+        blockDrawCount++;
       }
     }
 
     // Settled rubble (with shrink & fade!)
     for (let i = 0; i < world.rubble.length; i++) {
       const r = world.rubble[i];
-      drawList.push({
-        kind: 'rubble',
-        depth: camera.depth(r.x, r.y, r.h * 0.5) - 0.04,
-        obj: r,
-      });
+      camera.proj(r.x, r.y, r.h * 0.5);
+      if (camera.px < -40 || camera.px > w + 40 || camera.py < -40 || camera.py > h + 40) continue;
+      pushDraw('rubble', camera.depth(r.x, r.y, r.h * 0.5) - 0.04, r, 0, 0, 0);
     }
 
     // Tumbling 3D debris prisms
     for (let i = 0; i < world.debris.length; i++) {
       const d = world.debris[i];
-      drawList.push({
-        kind: 'debris',
-        depth: camera.depth(d.x, d.y, d.z),
-        obj: d,
-      });
+      camera.proj(d.x, d.y, d.z);
+      if (camera.px < -60 || camera.px > w + 60 || camera.py < -60 || camera.py > h + 60) continue;
+      pushDraw('debris', camera.depth(d.x, d.y, d.z), d, 0, 0, 0);
     }
 
     // Minimalist street cars
     for (let i = 0; i < world.city.cars.length; i++) {
       const c = world.city.cars[i];
       if (!c.alive) continue;
-      drawList.push({
-        kind: 'car',
-        depth: camera.depth(c.x, c.y, c.z + 0.16),
-        obj: c,
-      });
+      pushDraw('car', camera.depth(c.x, c.y, c.z + 0.16), c, 0, 0, 0);
     }
 
     // Falling shells / meteors / bunker drills
     for (let i = 0; i < weapons.shells.length; i++) {
       const s = weapons.shells[i];
       if (s.t < 0) continue;
-      drawList.push({
-        kind: 'shell',
-        depth: camera.depth(s.x, s.y, s.z) + 0.5,
-        obj: s,
-      });
+      pushDraw('shell', camera.depth(s.x, s.y, s.z) + 0.5, s, 0, 0, 0);
     }
 
     // Head-on rockets & autocannon rounds
     for (let i = 0; i < weapons.directProjectiles.length; i++) {
       const p = weapons.directProjectiles[i];
       if (p.delay > 0) continue;
-      drawList.push({
-        kind: 'direct',
-        depth: camera.depth(p.x, p.y, p.z) + 0.4,
-        obj: p,
-      });
+      pushDraw('direct', camera.depth(p.x, p.y, p.z) + 0.4, p, 0, 0, 0);
     }
 
     // Kinetic Rams
     for (let i = 0; i < weapons.rams.length; i++) {
       const r = weapons.rams[i];
-      drawList.push({
-        kind: 'ram',
-        depth: camera.depth(r.x, r.y, r.z) + 0.3,
-        obj: r,
-      });
+      pushDraw('ram', camera.depth(r.x, r.y, r.z) + 0.3, r, 0, 0, 0);
     }
 
     // Particles
     for (let i = 0; i < world.particles.length; i++) {
       const p = world.particles[i];
-      drawList.push({
-        kind: 'particle',
-        depth: camera.depth(p.x, p.y, p.z) + 0.15,
-        obj: p,
-      });
+      pushDraw('particle', camera.depth(p.x, p.y, p.z) + 0.15, p, 0, 0, 0);
     }
 
     drawList.sort((a, b) => a.depth - b.depth);
 
     const lineScale = clamp(camera.zoom / 18, 0.65, 1.35);
+    const showBlockWindows = camera.zoom > 12.5 && blockDrawCount < 240;
+
     for (let i = 0; i < drawList.length; i++) {
       const item = drawList[i];
       switch (item.kind) {
@@ -310,7 +328,7 @@ export class IsoRenderer {
           this._drawProxyTier(ctx, item.obj, camera, vd, theme, lineScale);
           break;
         case 'block':
-          this._drawBlock(ctx, item.obj, item.x, item.y, item.z, camera, vd, theme, lineScale, blockGrid);
+          this._drawBlock(ctx, item.obj, item.x, item.y, item.z, camera, vd, theme, lineScale, blockGrid, showBlockWindows);
           break;
         case 'rubble':
           this._drawRubble(ctx, item.obj, camera, theme, lineScale);
@@ -404,14 +422,10 @@ export class IsoRenderer {
     const step = 5;
     ctx.beginPath();
     for (let i = -span; i <= span; i += step) {
-      const a = camera.project(i, -span, 0);
-      const b = camera.project(i, span, 0);
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
-      const c = camera.project(-span, i, 0);
-      const d = camera.project(span, i, 0);
-      ctx.moveTo(c.x, c.y);
-      ctx.lineTo(d.x, d.y);
+      camera.proj(i, -span, 0); ctx.moveTo(camera.px, camera.py);
+      camera.proj(i, span, 0); ctx.lineTo(camera.px, camera.py);
+      camera.proj(-span, i, 0); ctx.moveTo(camera.px, camera.py);
+      camera.proj(span, i, 0); ctx.lineTo(camera.px, camera.py);
     }
     ctx.stroke();
   }
@@ -557,44 +571,45 @@ export class IsoRenderer {
   }
 
   _drawCraters(ctx, craters, camera, theme) {
+    if (craters.length === 0) return;
+    const outerFill = this.themeName === 'light' ? 'rgba(28, 28, 32, 0.24)' : 'rgba(5, 6, 8, 0.62)';
+    const innerFill = this.themeName === 'light' ? 'rgba(22, 23, 26, 0.4)' : 'rgba(0, 0, 0, 0.78)';
+    ctx.strokeStyle = theme.inkSoft;
+    ctx.lineWidth = 0.85;
+
     for (let i = 0; i < craters.length; i++) {
       const c = craters[i];
       if (c.alpha <= 0.01) continue;
       const rad = c.r * (c.scale ?? 1);
-      ctx.save();
       ctx.globalAlpha = clamp(c.alpha, 0, 1);
 
       ctx.beginPath();
-      const segs = 12;
-      for (let s = 0; s < segs; s++) {
-        const ang = (s / segs) * Math.PI * 2;
-        const wobble = 0.82 + 0.22 * Math.sin(ang * 3 + c.seed);
-        const p = camera.project(c.x + Math.cos(ang) * rad * wobble, c.y + Math.sin(ang) * rad * wobble, 0);
-        if (s === 0) ctx.moveTo(p.x, p.y);
-        else ctx.lineTo(p.x, p.y);
+      for (let s = 0; s < CRATER_SEGS; s++) {
+        const wobble = 0.82 + 0.22 * Math.sin(CRATER_ANG3[s] + c.seed);
+        camera.proj(c.x + CRATER_COS[s] * rad * wobble, c.y + CRATER_SIN[s] * rad * wobble, 0);
+        if (s === 0) ctx.moveTo(camera.px, camera.py);
+        else ctx.lineTo(camera.px, camera.py);
       }
       ctx.closePath();
-      ctx.fillStyle = this.themeName === 'light' ? 'rgba(28, 28, 32, 0.24)' : 'rgba(5, 6, 8, 0.62)';
+      ctx.fillStyle = outerFill;
       ctx.fill();
-      ctx.strokeStyle = theme.inkSoft;
-      ctx.lineWidth = 0.85;
       ctx.stroke();
 
       ctx.beginPath();
-      for (let s = 0; s < segs; s++) {
-        const ang = (s / segs) * Math.PI * 2;
-        const p = camera.project(c.x + Math.cos(ang) * rad * 0.45, c.y + Math.sin(ang) * rad * 0.45, 0);
-        if (s === 0) ctx.moveTo(p.x, p.y);
-        else ctx.lineTo(p.x, p.y);
+      const innerR = rad * 0.45;
+      for (let s = 0; s < CRATER_SEGS; s++) {
+        camera.proj(c.x + CRATER_COS[s] * innerR, c.y + CRATER_SIN[s] * innerR, 0);
+        if (s === 0) ctx.moveTo(camera.px, camera.py);
+        else ctx.lineTo(camera.px, camera.py);
       }
       ctx.closePath();
-      ctx.fillStyle = this.themeName === 'light' ? 'rgba(22, 23, 26, 0.4)' : 'rgba(0, 0, 0, 0.78)';
+      ctx.fillStyle = innerFill;
       ctx.fill();
-      ctx.restore();
     }
+    ctx.globalAlpha = 1;
   }
 
-  // Single-pass batched ground shadows (ONE beginPath + ONE fill for the whole city!)
+  // Single-pass batched ground shadows (ONE beginPath + ONE fill + zero allocations!)
   _drawGroundShadows(ctx, city, camera, theme) {
     ctx.fillStyle = theme.shadow;
     const sunDx = 0.42;
@@ -614,14 +629,10 @@ export class IsoRenderer {
           const sx1 = t.x1 + t.z1 * sunDx;
           const sy1 = t.y1 + t.z1 * sunDy;
           if (Math.abs(sx0) > limit && Math.abs(sx1) > limit) continue;
-          const a = camera.project(sx0, sy0, 0);
-          const c1 = camera.project(sx1, sy0, 0);
-          const c2 = camera.project(sx1, sy1, 0);
-          const d = camera.project(sx0, sy1, 0);
-          ctx.moveTo(a.x, a.y);
-          ctx.lineTo(c1.x, c1.y);
-          ctx.lineTo(c2.x, c2.y);
-          ctx.lineTo(d.x, d.y);
+          camera.proj(sx0, sy0, 0); ctx.moveTo(camera.px, camera.py);
+          camera.proj(sx1, sy0, 0); ctx.lineTo(camera.px, camera.py);
+          camera.proj(sx1, sy1, 0); ctx.lineTo(camera.px, camera.py);
+          camera.proj(sx0, sy1, 0); ctx.lineTo(camera.px, camera.py);
           ctx.closePath();
         }
       } else {
@@ -636,14 +647,10 @@ export class IsoRenderer {
           const sx1 = b.x + b.w * 0.5 + topZ * sunDx;
           const sy1 = b.y + b.d * 0.5 + topZ * sunDy;
           if (Math.abs(sx0) > limit || Math.abs(sy0) > limit) continue;
-          const a = camera.project(sx0, sy0, 0);
-          const c1 = camera.project(sx1, sy0, 0);
-          const c2 = camera.project(sx1, sy1, 0);
-          const d = camera.project(sx0, sy1, 0);
-          ctx.moveTo(a.x, a.y);
-          ctx.lineTo(c1.x, c1.y);
-          ctx.lineTo(c2.x, c2.y);
-          ctx.lineTo(d.x, d.y);
+          camera.proj(sx0, sy0, 0); ctx.moveTo(camera.px, camera.py);
+          camera.proj(sx1, sy0, 0); ctx.lineTo(camera.px, camera.py);
+          camera.proj(sx1, sy1, 0); ctx.lineTo(camera.px, camera.py);
+          camera.proj(sx0, sy1, 0); ctx.lineTo(camera.px, camera.py);
           ctx.closePath();
         }
       }
@@ -652,134 +659,79 @@ export class IsoRenderer {
   }
 
   _drawGroundWaves(ctx, world, weapons, camera, theme) {
-    for (const s of world.shockwaves) {
-      ctx.save();
+    for (let i = 0; i < world.shockwaves.length; i++) {
+      const s = world.shockwaves[i];
       ctx.strokeStyle = s.color === 'vermilion' ? theme.vermilion : theme.ink;
       ctx.globalAlpha = s.alpha * 0.85;
       ctx.lineWidth = s.width;
-      this._strokeIsoCircle(ctx, camera, s.x, s.y, s.z, s.r, 28);
-      ctx.restore();
+      this._strokeIsoCircle(ctx, camera, s.x, s.y, s.z, s.r, 24);
     }
-    for (const q of weapons.quakes) {
+    for (let i = 0; i < weapons.quakes.length; i++) {
+      const q = weapons.quakes[i];
       const alpha = clamp(1 - q.r / q.maxR, 0, 1);
-      ctx.save();
       ctx.strokeStyle = theme.ink;
       ctx.globalAlpha = alpha * 0.85;
       ctx.lineWidth = 2.1;
-      this._strokeIsoCircle(ctx, camera, q.x, q.y, 0.05, q.r, 36);
+      this._strokeIsoCircle(ctx, camera, q.x, q.y, 0.05, q.r, 32);
       if (q.r > 1.5) {
         ctx.globalAlpha = alpha * 0.42;
         ctx.lineWidth = 1.1;
-        this._strokeIsoCircle(ctx, camera, q.x, q.y, 0.05, q.r - 1.4, 32);
+        this._strokeIsoCircle(ctx, camera, q.x, q.y, 0.05, q.r - 1.4, 28);
       }
-      ctx.restore();
     }
+    ctx.globalAlpha = 1;
   }
 
-  _strokeIsoCircle(ctx, camera, cx, cy, cz, r, segs = 28) {
+  _strokeIsoCircle(ctx, camera, cx, cy, cz, r, segs = 24) {
     ctx.beginPath();
     for (let i = 0; i <= segs; i++) {
       const a = (i / segs) * Math.PI * 2;
-      const p = camera.project(cx + Math.cos(a) * r, cy + Math.sin(a) * r, cz);
-      if (i === 0) ctx.moveTo(p.x, p.y);
-      else ctx.lineTo(p.x, p.y);
+      camera.proj(cx + Math.cos(a) * r, cy + Math.sin(a) * r, cz);
+      if (i === 0) ctx.moveTo(camera.px, camera.py);
+      else ctx.lineTo(camera.px, camera.py);
     }
     ctx.stroke();
   }
 
-  // Draw an intact multi-story architectural proxy tier in ONE fast vector pass (looks identical to fractured silhouette!)
+  // Draw an intact multi-story architectural proxy tier in ONE zero-alloc vector pass!
   _drawProxyTier(ctx, t, camera, vd, theme, lineScale) {
     const mat = MATERIALS[t.material] || MATERIALS.concrete;
     const palette = mat[this.themeName];
 
-    const t00 = camera.project(t.x0, t.y0, t.z1);
-    const t10 = camera.project(t.x1, t.y0, t.z1);
-    const t11 = camera.project(t.x1, t.y1, t.z1);
-    const t01 = camera.project(t.x0, t.y1, t.z1);
+    camera.proj(t.x0, t.y0, t.z1); const t00x = camera.px, t00y = camera.py;
+    camera.proj(t.x1, t.y0, t.z1); const t10x = camera.px, t10y = camera.py;
+    camera.proj(t.x1, t.y1, t.z1); const t11x = camera.px, t11y = camera.py;
+    camera.proj(t.x0, t.y1, t.z1); const t01x = camera.px, t01y = camera.py;
 
-    const b00 = camera.project(t.x0, t.y0, t.z0);
-    const b10 = camera.project(t.x1, t.y0, t.z0);
-    const b11 = camera.project(t.x1, t.y1, t.z0);
-    const b01 = camera.project(t.x0, t.y1, t.z0);
-
-    const xFace =
-      vd.x >= 0
-        ? { pts: [t10, t11, b11, b10], fill: palette.right }
-        : { pts: [t01, t00, b00, b01], fill: palette.left };
-    const yFace =
-      vd.y >= 0
-        ? { pts: [t11, t01, b01, b11], fill: palette.left }
-        : { pts: [t00, t10, b10, b00], fill: palette.right };
+    camera.proj(t.x0, t.y0, t.z0); const b00x = camera.px, b00y = camera.py;
+    camera.proj(t.x1, t.y0, t.z0); const b10x = camera.px, b10y = camera.py;
+    camera.proj(t.x1, t.y1, t.z0); const b11x = camera.px, b11y = camera.py;
+    camera.proj(t.x0, t.y1, t.z0); const b01x = camera.px, b01y = camera.py;
 
     const strokeW = 1.2 * lineScale;
     const seamW = 0.6 * lineScale;
     const floors = t.floors || 1;
     const drawBands = floors > 1 && camera.zoom > 8.5 && (t.style === 'windows' || t.style === 'vertical');
+    const lobbyPal = t.isLobbyBase && floors >= 3 ? MATERIALS.concrete[this.themeName] : null;
 
-    for (let fi = 0; fi < 2; fi++) {
-      const face = fi === 0 ? xFace : yFace;
-      const p = face.pts;
+    if (vd.x >= 0) {
+      this._drawProxyFace(ctx, t10x, t10y, t11x, t11y, b11x, b11y, b10x, b10y, palette.right, lobbyPal ? lobbyPal.right : null, floors, drawBands, camera.zoom, theme, strokeW, seamW);
+    } else {
+      this._drawProxyFace(ctx, t01x, t01y, t00x, t00y, b00x, b00y, b01x, b01y, palette.left, lobbyPal ? lobbyPal.left : null, floors, drawBands, camera.zoom, theme, strokeW, seamW);
+    }
 
-      // Solid architectural matte wall fill
-      ctx.beginPath();
-      ctx.moveTo(p[0].x, p[0].y);
-      ctx.lineTo(p[1].x, p[1].y);
-      ctx.lineTo(p[2].x, p[2].y);
-      ctx.lineTo(p[3].x, p[3].y);
-      ctx.closePath();
-      ctx.fillStyle = face.fill;
-      ctx.fill();
-
-      // Subtle continuous horizontal floor lines (batched in ONE stroke!)
-      if (drawBands) {
-        ctx.strokeStyle = theme.windowLine;
-        ctx.lineWidth = seamW;
-        ctx.beginPath();
-        const step = floors > 14 && camera.zoom < 12 ? 2 : 1;
-        for (let f = step; f < floors; f += step) {
-          const v = f / floors;
-          ctx.moveTo(p[0].x + (p[3].x - p[0].x) * v, p[0].y + (p[3].y - p[0].y) * v);
-          ctx.lineTo(p[1].x + (p[2].x - p[1].x) * v, p[1].y + (p[2].y - p[1].y) * v);
-        }
-        ctx.stroke();
-      }
-
-      // Subtle concrete lobby ground-floor strip matching materialized blocks
-      if (t.isLobbyBase && floors >= 3) {
-        const vLobby = (floors - 1) / floors;
-        const lx0 = p[0].x + (p[3].x - p[0].x) * vLobby;
-        const ly0 = p[0].y + (p[3].y - p[0].y) * vLobby;
-        const lx1 = p[1].x + (p[2].x - p[1].x) * vLobby;
-        const ly1 = p[1].y + (p[2].y - p[1].y) * vLobby;
-        const lobbyPal = MATERIALS.concrete[this.themeName];
-        ctx.beginPath();
-        ctx.moveTo(lx0, ly0);
-        ctx.lineTo(lx1, ly1);
-        ctx.lineTo(p[2].x, p[2].y);
-        ctx.lineTo(p[3].x, p[3].y);
-        ctx.closePath();
-        ctx.fillStyle = fi === 0 ? (vd.x >= 0 ? lobbyPal.right : lobbyPal.left) : (vd.y >= 0 ? lobbyPal.left : lobbyPal.right);
-        ctx.fill();
-      }
-
-      // Crisp bold outer silhouette outline
-      ctx.beginPath();
-      ctx.moveTo(p[0].x, p[0].y);
-      ctx.lineTo(p[1].x, p[1].y);
-      ctx.lineTo(p[2].x, p[2].y);
-      ctx.lineTo(p[3].x, p[3].y);
-      ctx.closePath();
-      ctx.strokeStyle = theme.ink;
-      ctx.lineWidth = strokeW;
-      ctx.stroke();
+    if (vd.y >= 0) {
+      this._drawProxyFace(ctx, t11x, t11y, t01x, t01y, b01x, b01y, b11x, b11y, palette.left, lobbyPal ? lobbyPal.left : null, floors, drawBands, camera.zoom, theme, strokeW, seamW);
+    } else {
+      this._drawProxyFace(ctx, t00x, t00y, t10x, t10y, b10x, b10y, b00x, b00y, palette.right, lobbyPal ? lobbyPal.right : null, floors, drawBands, camera.zoom, theme, strokeW, seamW);
     }
 
     // Crisp flat rooftop plane
     ctx.beginPath();
-    ctx.moveTo(t00.x, t00.y);
-    ctx.lineTo(t10.x, t10.y);
-    ctx.lineTo(t11.x, t11.y);
-    ctx.lineTo(t01.x, t01.y);
+    ctx.moveTo(t00x, t00y);
+    ctx.lineTo(t10x, t10y);
+    ctx.lineTo(t11x, t11y);
+    ctx.lineTo(t01x, t01y);
     ctx.closePath();
     ctx.fillStyle = palette.top;
     ctx.fill();
@@ -788,7 +740,55 @@ export class IsoRenderer {
     ctx.stroke();
   }
 
-  _drawBlock(ctx, b, bx, by, bz, camera, vd, theme, lineScale, blockGrid) {
+  _drawProxyFace(ctx, p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y, fill, lobbyFill, floors, drawBands, zoom, theme, strokeW, seamW) {
+    ctx.beginPath();
+    ctx.moveTo(p0x, p0y);
+    ctx.lineTo(p1x, p1y);
+    ctx.lineTo(p2x, p2y);
+    ctx.lineTo(p3x, p3y);
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+
+    if (drawBands) {
+      ctx.strokeStyle = theme.windowLine;
+      ctx.lineWidth = seamW;
+      ctx.beginPath();
+      const step = floors > 12 && zoom < 13 ? 2 : 1;
+      const d03x = p3x - p0x, d03y = p3y - p0y;
+      const d12x = p2x - p1x, d12y = p2y - p1y;
+      for (let f = step; f < floors; f += step) {
+        const v = f / floors;
+        ctx.moveTo(p0x + d03x * v, p0y + d03y * v);
+        ctx.lineTo(p1x + d12x * v, p1y + d12y * v);
+      }
+      ctx.stroke();
+    }
+
+    if (lobbyFill) {
+      const vLobby = (floors - 1) / floors;
+      ctx.beginPath();
+      ctx.moveTo(p0x + (p3x - p0x) * vLobby, p0y + (p3y - p0y) * vLobby);
+      ctx.lineTo(p1x + (p2x - p1x) * vLobby, p1y + (p2y - p1y) * vLobby);
+      ctx.lineTo(p2x, p2y);
+      ctx.lineTo(p3x, p3y);
+      ctx.closePath();
+      ctx.fillStyle = lobbyFill;
+      ctx.fill();
+    }
+
+    ctx.beginPath();
+    ctx.moveTo(p0x, p0y);
+    ctx.lineTo(p1x, p1y);
+    ctx.lineTo(p2x, p2y);
+    ctx.lineTo(p3x, p3y);
+    ctx.closePath();
+    ctx.strokeStyle = theme.ink;
+    ctx.lineWidth = strokeW;
+    ctx.stroke();
+  }
+
+  _drawBlock(ctx, b, bx, by, bz, camera, vd, theme, lineScale, blockGrid, showBlockWindows) {
     const mat = MATERIALS[b.material] || MATERIALS.concrete;
     const palette = mat[this.themeName];
 
@@ -801,34 +801,26 @@ export class IsoRenderer {
     const z0 = bz;
     const z1 = bz + b.h + 0.008;
 
-    const sameFootprint = (nb) =>
-      nb &&
-      nb.alive &&
-      nb.buildingId === b.buildingId &&
-      !!nb.collapsing === !!b.collapsing &&
-      Math.abs((nb.sagZ || 0) - (b.sagZ || 0)) < 0.08 &&
-      Math.abs(nb.w - b.w) < 0.08 &&
-      Math.abs(nb.d - b.d) < 0.08 &&
-      Math.abs(nb.h - b.h) < 0.08;
+    const gx = b.gx, gy = b.gy, gz = b.gz;
     const getNb = (dx, dy, dz) => {
-      const nb = blockGrid.get(packGridKey(b.gx + dx, b.gy + dy, b.gz + dz));
-      return sameFootprint(nb) ? nb : null;
+      const nb = blockGrid.get(packGridKey(gx + dx, gy + dy, gz + dz));
+      return sameFootprintPair(b, nb) ? nb : null;
     };
 
-    const t00 = camera.project(x0, y0, z1);
-    const t10 = camera.project(x1, y0, z1);
-    const t11 = camera.project(x1, y1, z1);
-    const t01 = camera.project(x0, y1, z1);
+    camera.proj(x0, y0, z1); const t00x = camera.px, t00y = camera.py;
+    camera.proj(x1, y0, z1); const t10x = camera.px, t10y = camera.py;
+    camera.proj(x1, y1, z1); const t11x = camera.px, t11y = camera.py;
+    camera.proj(x0, y1, z1); const t01x = camera.px, t01y = camera.py;
 
-    const b00 = camera.project(x0, y0, z0);
-    const b10 = camera.project(x1, y0, z0);
-    const b11 = camera.project(x1, y1, z0);
-    const b01 = camera.project(x0, y1, z0);
+    camera.proj(x0, y0, z0); const b00x = camera.px, b00y = camera.py;
+    camera.proj(x1, y0, z0); const b10x = camera.px, b10y = camera.py;
+    camera.proj(x1, y1, z0); const b11x = camera.px, b11y = camera.py;
+    camera.proj(x0, y1, z0); const b01x = camera.px, b01y = camera.py;
 
     const scorch = b.scorch;
-    const topFill = mixHex(palette.top, theme.scorch, scorch * 0.62);
-    const leftFill = mixHex(palette.left, theme.scorch, scorch * 0.68);
-    const rightFill = mixHex(palette.right, theme.scorch, scorch * 0.72);
+    const topFill = scorch > 0.02 ? mixHex(palette.top, theme.scorch, scorch * 0.62) : palette.top;
+    const leftFill = scorch > 0.02 ? mixHex(palette.left, theme.scorch, scorch * 0.68) : palette.left;
+    const rightFill = scorch > 0.02 ? mixHex(palette.right, theme.scorch, scorch * 0.72) : palette.right;
 
     const strokeW = 1.2 * lineScale;
     const seamW = 0.6 * lineScale;
@@ -844,114 +836,58 @@ export class IsoRenderer {
     const nbNY = getNb(0, -1, 0);
 
     const xOut = vd.x >= 0 ? 1 : -1;
-    const xOccluded = xOut > 0 ? nbPX : nbNX;
     const yOut = vd.y >= 0 ? 1 : -1;
-    const yOccluded = yOut > 0 ? nbPY : nbNY;
 
-    const sideFaces = [];
-    if (!xOccluded) {
-      sideFaces.push(
-        xOut > 0
-          ? {
-              pts: [t10, t11, b11, b10],
-              fill: rightFill,
-              hasL: !!(nbNY && !getNb(1, -1, 0)),
-              hasR: !!(nbPY && !getNb(1, 1, 0)),
-              hasTop: !!(nbUp && !getNb(1, 0, 1)),
-              hasBot: !!(nbDn && !getNb(1, 0, -1)),
-            }
-          : {
-              pts: [t01, t00, b00, b01],
-              fill: leftFill,
-              hasL: !!(nbPY && !getNb(-1, 1, 0)),
-              hasR: !!(nbNY && !getNb(-1, -1, 0)),
-              hasTop: !!(nbUp && !getNb(-1, 0, 1)),
-              hasBot: !!(nbDn && !getNb(-1, 0, -1)),
-            }
-      );
-    }
-    if (!yOccluded) {
-      sideFaces.push(
-        yOut > 0
-          ? {
-              pts: [t11, t01, b01, b11],
-              fill: leftFill,
-              hasL: !!(nbPX && !getNb(1, 1, 0)),
-              hasR: !!(nbNX && !getNb(-1, 1, 0)),
-              hasTop: !!(nbUp && !getNb(0, 1, 1)),
-              hasBot: !!(nbDn && !getNb(0, 1, -1)),
-            }
-          : {
-              pts: [t00, t10, b10, b00],
-              fill: rightFill,
-              hasL: !!(nbNX && !getNb(-1, -1, 0)),
-              hasR: !!(nbPX && !getNb(1, -1, 0)),
-              hasTop: !!(nbUp && !getNb(0, -1, 1)),
-              hasBot: !!(nbDn && !getNb(0, -1, -1)),
-            }
-      );
+    if (xOut > 0 ? !nbPX : !nbNX) {
+      if (xOut > 0) {
+        this._drawBlockSideFace(
+          ctx, t10x, t10y, t11x, t11y, b11x, b11y, b10x, b10y,
+          rightFill, b, damaged, critical, showBlockWindows, inkColor, theme, strokeW, seamW, lineScale,
+          !!(nbNY && !getNb(1, -1, 0)),
+          !!(nbPY && !getNb(1, 1, 0)),
+          !!(nbUp && !getNb(1, 0, 1)),
+          !!(nbDn && !getNb(1, 0, -1))
+        );
+      } else {
+        this._drawBlockSideFace(
+          ctx, t01x, t01y, t00x, t00y, b00x, b00y, b01x, b01y,
+          leftFill, b, damaged, critical, showBlockWindows, inkColor, theme, strokeW, seamW, lineScale,
+          !!(nbPY && !getNb(-1, 1, 0)),
+          !!(nbNY && !getNb(-1, -1, 0)),
+          !!(nbUp && !getNb(-1, 0, 1)),
+          !!(nbDn && !getNb(-1, 0, -1))
+        );
+      }
     }
 
-    for (const face of sideFaces) {
-      const p = face.pts;
-      ctx.beginPath();
-      ctx.moveTo(p[0].x, p[0].y);
-      ctx.lineTo(p[1].x, p[1].y);
-      ctx.lineTo(p[2].x, p[2].y);
-      ctx.lineTo(p[3].x, p[3].y);
-      ctx.closePath();
-      ctx.fillStyle = face.fill;
-      ctx.fill();
-
-      if (camera.zoom > 11 && (b.style === 'windows' || b.style === 'vertical')) {
-        ctx.strokeStyle = theme.windowLine;
-        ctx.lineWidth = seamW;
-        ctx.beginPath();
-        if (b.style === 'windows') {
-          const tA = 0.38;
-          const tB = 0.64;
-          ctx.moveTo(p[0].x + (p[3].x - p[0].x) * tA, p[0].y + (p[3].y - p[0].y) * tA);
-          ctx.lineTo(p[1].x + (p[2].x - p[1].x) * tA, p[1].y + (p[2].y - p[1].y) * tA);
-          ctx.moveTo(p[0].x + (p[3].x - p[0].x) * tB, p[0].y + (p[3].y - p[0].y) * tB);
-          ctx.lineTo(p[1].x + (p[2].x - p[1].x) * tB, p[1].y + (p[2].y - p[1].y) * tB);
-        } else {
-          for (const f of [0.33, 0.66]) {
-            ctx.moveTo(p[0].x + (p[1].x - p[0].x) * f, p[0].y + (p[1].y - p[0].y) * f);
-            ctx.lineTo(p[3].x + (p[2].x - p[3].x) * f, p[3].y + (p[2].y - p[3].y) * f);
-          }
-        }
-        ctx.stroke();
-      }
-
-      if (damaged) {
-        this._drawCrack(ctx, p, b.crackSeed, critical, theme, lineScale);
-      }
-
-      ctx.strokeStyle = inkColor;
-      ctx.lineWidth = strokeW;
-      ctx.beginPath();
-      if (!face.hasTop) { ctx.moveTo(p[0].x, p[0].y); ctx.lineTo(p[1].x, p[1].y); }
-      if (!face.hasR) { ctx.moveTo(p[1].x, p[1].y); ctx.lineTo(p[2].x, p[2].y); }
-      if (!face.hasBot) { ctx.moveTo(p[2].x, p[2].y); ctx.lineTo(p[3].x, p[3].y); }
-      if (!face.hasL) { ctx.moveTo(p[3].x, p[3].y); ctx.lineTo(p[0].x, p[0].y); }
-      ctx.stroke();
-
-      if (face.hasTop) {
-        ctx.strokeStyle = theme.windowLine;
-        ctx.lineWidth = seamW;
-        ctx.beginPath();
-        ctx.moveTo(p[0].x, p[0].y);
-        ctx.lineTo(p[1].x, p[1].y);
-        ctx.stroke();
+    if (yOut > 0 ? !nbPY : !nbNY) {
+      if (yOut > 0) {
+        this._drawBlockSideFace(
+          ctx, t11x, t11y, t01x, t01y, b01x, b01y, b11x, b11y,
+          leftFill, b, damaged, critical, showBlockWindows, inkColor, theme, strokeW, seamW, lineScale,
+          !!(nbPX && !getNb(1, 1, 0)),
+          !!(nbNX && !getNb(-1, 1, 0)),
+          !!(nbUp && !getNb(0, 1, 1)),
+          !!(nbDn && !getNb(0, 1, -1))
+        );
+      } else {
+        this._drawBlockSideFace(
+          ctx, t00x, t00y, t10x, t10y, b10x, b10y, b00x, b00y,
+          rightFill, b, damaged, critical, showBlockWindows, inkColor, theme, strokeW, seamW, lineScale,
+          !!(nbNX && !getNb(-1, -1, 0)),
+          !!(nbPX && !getNb(1, -1, 0)),
+          !!(nbUp && !getNb(0, -1, 1)),
+          !!(nbDn && !getNb(0, -1, -1))
+        );
       }
     }
 
     if (!nbUp) {
       ctx.beginPath();
-      ctx.moveTo(t00.x, t00.y);
-      ctx.lineTo(t10.x, t10.y);
-      ctx.lineTo(t11.x, t11.y);
-      ctx.lineTo(t01.x, t01.y);
+      ctx.moveTo(t00x, t00y);
+      ctx.lineTo(t10x, t10y);
+      ctx.lineTo(t11x, t11y);
+      ctx.lineTo(t01x, t01y);
       ctx.closePath();
       ctx.fillStyle = topFill;
       ctx.fill();
@@ -964,15 +900,15 @@ export class IsoRenderer {
       ctx.strokeStyle = inkColor;
       ctx.lineWidth = strokeW;
       ctx.beginPath();
-      if (!topHasNY) { ctx.moveTo(t00.x, t00.y); ctx.lineTo(t10.x, t10.y); }
-      if (!topHasPX) { ctx.moveTo(t10.x, t10.y); ctx.lineTo(t11.x, t11.y); }
-      if (!topHasPY) { ctx.moveTo(t11.x, t11.y); ctx.lineTo(t01.x, t01.y); }
-      if (!topHasNX) { ctx.moveTo(t01.x, t01.y); ctx.lineTo(t00.x, t00.y); }
+      if (!topHasNY) { ctx.moveTo(t00x, t00y); ctx.lineTo(t10x, t10y); }
+      if (!topHasPX) { ctx.moveTo(t10x, t10y); ctx.lineTo(t11x, t11y); }
+      if (!topHasPY) { ctx.moveTo(t11x, t11y); ctx.lineTo(t01x, t01y); }
+      if (!topHasNX) { ctx.moveTo(t01x, t01y); ctx.lineTo(t00x, t00y); }
       ctx.stroke();
 
       if (b.burn > 0) {
-        const cx = (t00.x + t11.x) * 0.5;
-        const cy = (t00.y + t11.y) * 0.5;
+        const cx = (t00x + t11x) * 0.5;
+        const cy = (t00y + t11y) * 0.5;
         ctx.fillStyle = theme.vermilion;
         ctx.beginPath();
         ctx.arc(cx, cy, 2.2 * lineScale, 0, Math.PI * 2);
@@ -981,34 +917,98 @@ export class IsoRenderer {
     }
   }
 
-  _drawCrack(ctx, p, seed, critical, theme, lineScale) {
+  _drawBlockSideFace(
+    ctx, p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y,
+    fill, b, damaged, critical, showBlockWindows, inkColor, theme, strokeW, seamW, lineScale,
+    hasL, hasR, hasTop, hasBot
+  ) {
+    ctx.beginPath();
+    ctx.moveTo(p0x, p0y);
+    ctx.lineTo(p1x, p1y);
+    ctx.lineTo(p2x, p2y);
+    ctx.lineTo(p3x, p3y);
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+
+    if (showBlockWindows && (b.style === 'windows' || b.style === 'vertical')) {
+      ctx.strokeStyle = theme.windowLine;
+      ctx.lineWidth = seamW;
+      ctx.beginPath();
+      if (b.style === 'windows') {
+        const tA = 0.38, tB = 0.64;
+        ctx.moveTo(p0x + (p3x - p0x) * tA, p0y + (p3y - p0y) * tA);
+        ctx.lineTo(p1x + (p2x - p1x) * tA, p1y + (p2y - p1y) * tA);
+        ctx.moveTo(p0x + (p3x - p0x) * tB, p0y + (p3y - p0y) * tB);
+        ctx.lineTo(p1x + (p2x - p1x) * tB, p1y + (p2y - p1y) * tB);
+      } else {
+        const f1 = 0.33, f2 = 0.66;
+        ctx.moveTo(p0x + (p1x - p0x) * f1, p0y + (p1y - p0y) * f1);
+        ctx.lineTo(p3x + (p2x - p3x) * f1, p3y + (p2y - p3y) * f1);
+        ctx.moveTo(p0x + (p1x - p0x) * f2, p0y + (p1y - p0y) * f2);
+        ctx.lineTo(p3x + (p2x - p3x) * f2, p3y + (p2y - p3y) * f2);
+      }
+      ctx.stroke();
+    }
+
+    if (damaged) {
+      this._drawCrack(ctx, p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y, b.crackSeed, critical, theme, lineScale);
+    }
+
+    if (!hasTop || !hasR || !hasBot || !hasL) {
+      ctx.strokeStyle = inkColor;
+      ctx.lineWidth = strokeW;
+      ctx.beginPath();
+      if (!hasTop) { ctx.moveTo(p0x, p0y); ctx.lineTo(p1x, p1y); }
+      if (!hasR) { ctx.moveTo(p1x, p1y); ctx.lineTo(p2x, p2y); }
+      if (!hasBot) { ctx.moveTo(p2x, p2y); ctx.lineTo(p3x, p3y); }
+      if (!hasL) { ctx.moveTo(p3x, p3y); ctx.lineTo(p0x, p0y); }
+      ctx.stroke();
+    }
+
+    if (hasTop) {
+      ctx.strokeStyle = theme.windowLine;
+      ctx.lineWidth = seamW;
+      ctx.beginPath();
+      ctx.moveTo(p0x, p0y);
+      ctx.lineTo(p1x, p1y);
+      ctx.stroke();
+    }
+  }
+
+  _drawCrack(ctx, p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y, seed, critical, theme, lineScale) {
     const u1 = 0.25 + ((seed & 255) / 255) * 0.5;
     const v1 = 0.2 + (((seed >> 8) & 255) / 255) * 0.3;
     const u2 = clamp(u1 + (((seed >> 16) & 255) / 255 - 0.5) * 0.5, 0.1, 0.9);
     const v2 = clamp(v1 + 0.35, 0.4, 0.92);
 
-    const interp = (u, v) => {
-      const topX = p[0].x + (p[1].x - p[0].x) * u;
-      const topY = p[0].y + (p[1].y - p[0].y) * u;
-      const botX = p[3].x + (p[2].x - p[3].x) * u;
-      const botY = p[3].y + (p[2].y - p[3].y) * u;
-      return { x: topX + (botX - topX) * v, y: topY + (botY - topY) * v };
-    };
+    const aTopX = p0x + (p1x - p0x) * u1, aTopY = p0y + (p1y - p0y) * u1;
+    const aBotX = p3x + (p2x - p3x) * u1, aBotY = p3y + (p2y - p3y) * u1;
+    const ax = aTopX + (aBotX - aTopX) * 0.08;
+    const ay = aTopY + (aBotY - aTopY) * 0.08;
 
-    const a = interp(u1, 0.08);
-    const m = interp((u1 + u2) * 0.5 + 0.08, (v1 + v2) * 0.5);
-    const b = interp(u2, v2);
+    const um = (u1 + u2) * 0.5 + 0.08;
+    const vm = (v1 + v2) * 0.5;
+    const mTopX = p0x + (p1x - p0x) * um, mTopY = p0y + (p1y - p0y) * um;
+    const mBotX = p3x + (p2x - p3x) * um, mBotY = p3y + (p2y - p3y) * um;
+    const mx = mTopX + (mBotX - mTopX) * vm;
+    const my = mTopY + (mBotY - mTopY) * vm;
+
+    const bTopX = p0x + (p1x - p0x) * u2, bTopY = p0y + (p1y - p0y) * u2;
+    const bBotX = p3x + (p2x - p3x) * u2, bBotY = p3y + (p2y - p3y) * u2;
+    const bx = bTopX + (bBotX - bTopX) * v2;
+    const by = bTopY + (bBotY - bTopY) * v2;
 
     ctx.strokeStyle = critical ? theme.vermilion : theme.ink;
     ctx.lineWidth = (critical ? 1.15 : 0.85) * lineScale;
     ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(m.x, m.y);
-    ctx.lineTo(b.x, b.y);
+    ctx.moveTo(ax, ay);
+    ctx.lineTo(mx, my);
+    ctx.lineTo(bx, by);
     ctx.stroke();
   }
 
-  // Settled broken rubble chunk with smooth shrink & fade!
+  // Settled broken rubble chunk with smooth shrink & fade (zero allocations!)
   _drawRubble(ctx, r, camera, theme, lineScale) {
     const scale = r.scale ?? 1;
     const alpha = r.alpha ?? 1;
@@ -1022,33 +1022,40 @@ export class IsoRenderer {
     const hd = r.d * 0.5 * scale;
     const rh = r.h * scale;
 
-    const corners = [
-      [-hw, -hd],
-      [hw, -hd],
-      [hw, hd],
-      [-hw, hd],
-    ].map(([lx, ly]) => ({
-      wx: r.x + lx * cos - ly * sin,
-      wy: r.y + lx * sin + ly * cos,
-    }));
+    const rx = r.x, ry = r.y;
+    const hwC = hw * cos, hwS = hw * sin;
+    const hdS = hd * sin, hdC = hd * cos;
 
-    const top = corners.map((c) => camera.project(c.wx, c.wy, rh));
-    const bot = corners.map((c) => camera.project(c.wx, c.wy, 0));
+    // 4 rotated world corners: (-hw,-hd), (hw,-hd), (hw,hd), (-hw,hd)
+    const w0x = rx - hwC + hdS, w0y = ry - hwS - hdC;
+    const w1x = rx + hwC + hdS, w1y = ry + hwS - hdC;
+    const w2x = rx + hwC - hdS, w2y = ry + hwS + hdC;
+    const w3x = rx - hwC - hdS, w3y = ry - hwS + hdC;
 
-    ctx.save();
-    ctx.globalAlpha = clamp(alpha, 0, 1);
-    ctx.fillStyle = mixHex(pal.right, theme.scorch, r.scorch * 0.65);
+    camera.proj(w0x, w0y, rh); _rubTopX[0] = camera.px; _rubTopY[0] = camera.py;
+    camera.proj(w1x, w1y, rh); _rubTopX[1] = camera.px; _rubTopY[1] = camera.py;
+    camera.proj(w2x, w2y, rh); _rubTopX[2] = camera.px; _rubTopY[2] = camera.py;
+    camera.proj(w3x, w3y, rh); _rubTopX[3] = camera.px; _rubTopY[3] = camera.py;
+
+    camera.proj(w0x, w0y, 0); _rubBotX[0] = camera.px; _rubBotY[0] = camera.py;
+    camera.proj(w1x, w1y, 0); _rubBotX[1] = camera.px; _rubBotY[1] = camera.py;
+    camera.proj(w2x, w2y, 0); _rubBotX[2] = camera.px; _rubBotY[2] = camera.py;
+    camera.proj(w3x, w3y, 0); _rubBotX[3] = camera.px; _rubBotY[3] = camera.py;
+
+    const fadeAlpha = clamp(alpha, 0, 1);
+    if (fadeAlpha < 0.99) ctx.globalAlpha = fadeAlpha;
+    ctx.fillStyle = r.scorch > 0.02 ? mixHex(pal.right, theme.scorch, r.scorch * 0.65) : pal.right;
     ctx.strokeStyle = theme.ink;
     ctx.lineWidth = 0.85 * lineScale;
 
     for (let i = 0; i < 4; i++) {
       const ni = (i + 1) & 3;
-      if (bot[i].y + bot[ni].y >= top[i].y + top[ni].y) {
+      if (_rubBotY[i] + _rubBotY[ni] >= _rubTopY[i] + _rubTopY[ni]) {
         ctx.beginPath();
-        ctx.moveTo(top[i].x, top[i].y);
-        ctx.lineTo(top[ni].x, top[ni].y);
-        ctx.lineTo(bot[ni].x, bot[ni].y);
-        ctx.lineTo(bot[i].x, bot[i].y);
+        ctx.moveTo(_rubTopX[i], _rubTopY[i]);
+        ctx.lineTo(_rubTopX[ni], _rubTopY[ni]);
+        ctx.lineTo(_rubBotX[ni], _rubBotY[ni]);
+        ctx.lineTo(_rubBotX[i], _rubBotY[i]);
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
@@ -1056,61 +1063,103 @@ export class IsoRenderer {
     }
 
     ctx.beginPath();
-    ctx.moveTo(top[0].x, top[0].y);
-    for (let i = 1; i < 4; i++) ctx.lineTo(top[i].x, top[i].y);
+    ctx.moveTo(_rubTopX[0], _rubTopY[0]);
+    ctx.lineTo(_rubTopX[1], _rubTopY[1]);
+    ctx.lineTo(_rubTopX[2], _rubTopY[2]);
+    ctx.lineTo(_rubTopX[3], _rubTopY[3]);
     ctx.closePath();
-    ctx.fillStyle = mixHex(pal.top, theme.scorch, r.scorch * 0.6);
+    ctx.fillStyle = r.scorch > 0.02 ? mixHex(pal.top, theme.scorch, r.scorch * 0.6) : pal.top;
     ctx.fill();
     ctx.stroke();
-    ctx.restore();
+    if (fadeAlpha < 0.99) ctx.globalAlpha = 1;
   }
 
+  // Zero-allocation 3D tumbling debris prism (single 3x3 Euler matrix instead of 14x rotatePoint3D!)
   _drawDebris3D(ctx, d, camera, vd, theme, lineScale) {
     const mat = MATERIALS[d.material] || MATERIALS.concrete;
     const pal = mat[this.themeName];
 
     if (d.z > 0.2 && d.z < 18) {
-      const sh = camera.project(d.x + d.z * 0.3, d.y + d.z * 0.2, 0);
+      camera.proj(d.x + d.z * 0.3, d.y + d.z * 0.2, 0);
       const rad = Math.max(1.4, d.w * camera.zoom * 0.28 * clamp(1 - d.z / 20, 0.25, 1));
       ctx.fillStyle = theme.shadow;
       ctx.beginPath();
-      ctx.ellipse(sh.x, sh.y, rad, rad * 0.56, 0, 0, Math.PI * 2);
+      ctx.ellipse(camera.px, camera.py, rad, rad * 0.56, 0, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    const proj = new Array(8);
+    // Compute XYZ Euler 3x3 rotation matrix ONCE per debris block (6 trig calls total)
+    const cx = Math.cos(d.rx), sx = Math.sin(d.rx);
+    const cy = Math.cos(d.ry), sy = Math.sin(d.ry);
+    const cz = Math.cos(d.rz), sz = Math.sin(d.rz);
+
+    const m00 = cy * cz;
+    const m10 = cy * sz;
+    const m20 = -sy;
+
+    const m01 = sx * sy * cz - cx * sz;
+    const m11 = sx * sy * sz + cx * cz;
+    const m21 = sx * cy;
+
+    const m02 = cx * sy * cz + sx * sz;
+    const m12 = cx * sy * sz - sx * cz;
+    const m22 = cx * cy;
+
+    const dx = d.x, dy = d.y, dz = d.z;
+    const dw = d.w, dd = d.d, dh = d.h;
     for (let i = 0; i < 8; i++) {
       const v = CUBE_VERTS[i];
-      const rot = rotatePoint3D(v[0] * d.w, v[1] * d.d, v[2] * d.h, d.rx, d.ry, d.rz);
-      proj[i] = camera.project(d.x + rot.x, d.y + rot.y, d.z + rot.z);
+      const lx = v[0] * dw;
+      const ly = v[1] * dd;
+      const lz = v[2] * dh;
+      camera.proj(
+        dx + m00 * lx + m01 * ly + m02 * lz,
+        dy + m10 * lx + m11 * ly + m12 * lz,
+        dz + m20 * lx + m21 * ly + m22 * lz
+      );
+      _debX[i] = camera.px;
+      _debY[i] = camera.py;
     }
 
     ctx.strokeStyle = theme.ink;
     ctx.lineWidth = 0.95 * lineScale;
+    const scorch = d.scorch;
 
-    for (let f = 0; f < 6; f++) {
-      const face = CUBE_FACES[f];
-      const nRot = rotatePoint3D(face.n[0], face.n[1], face.n[2], d.rx, d.ry, d.rz);
-      if (nRot.x * vd.x + nRot.y * vd.y + nRot.z * vd.z <= 0.01) continue;
-
-      const shadeColor =
-        nRot.z > 0.45 ? pal.top : nRot.x * 0.5 - nRot.y * 0.5 > 0 ? pal.left : pal.right;
-
-      const p0 = proj[face.idx[0]];
-      const p1 = proj[face.idx[1]];
-      const p2 = proj[face.idx[2]];
-      const p3 = proj[face.idx[3]];
-
-      ctx.beginPath();
-      ctx.moveTo(p0.x, p0.y);
-      ctx.lineTo(p1.x, p1.y);
-      ctx.lineTo(p2.x, p2.y);
-      ctx.lineTo(p3.x, p3.y);
-      ctx.closePath();
-      ctx.fillStyle = mixHex(shadeColor, theme.scorch, d.scorch * 0.65);
-      ctx.fill();
-      ctx.stroke();
+    // Test 3 axis pairs (+Z/-Z, +X/-X, +Y/-Y): at most 1 of each pair faces camera
+    const dotZ = m02 * vd.x + m12 * vd.y + m22 * vd.z;
+    if (dotZ > 0.01) {
+      this._drawDebrisFace(ctx, FACE_PZ, m02, m12, m22, pal, theme, scorch);
+    } else if (dotZ < -0.01) {
+      this._drawDebrisFace(ctx, FACE_NZ, -m02, -m12, -m22, pal, theme, scorch);
     }
+
+    const dotX = m00 * vd.x + m10 * vd.y + m20 * vd.z;
+    if (dotX > 0.01) {
+      this._drawDebrisFace(ctx, FACE_PX, m00, m10, m20, pal, theme, scorch);
+    } else if (dotX < -0.01) {
+      this._drawDebrisFace(ctx, FACE_NX, -m00, -m10, -m20, pal, theme, scorch);
+    }
+
+    const dotY = m01 * vd.x + m11 * vd.y + m21 * vd.z;
+    if (dotY > 0.01) {
+      this._drawDebrisFace(ctx, FACE_PY, m01, m11, m21, pal, theme, scorch);
+    } else if (dotY < -0.01) {
+      this._drawDebrisFace(ctx, FACE_NY, -m01, -m11, -m21, pal, theme, scorch);
+    }
+  }
+
+  _drawDebrisFace(ctx, idx, nx, ny, nz, pal, theme, scorch) {
+    const shadeColor = nz > 0.45 ? pal.top : nx * 0.5 - ny * 0.5 > 0 ? pal.left : pal.right;
+    const i0 = idx[0], i1 = idx[1], i2 = idx[2], i3 = idx[3];
+    ctx.beginPath();
+    ctx.moveTo(_debX[i0], _debY[i0]);
+    ctx.lineTo(_debX[i1], _debY[i1]);
+    ctx.lineTo(_debX[i2], _debY[i2]);
+    ctx.lineTo(_debX[i3], _debY[i3]);
+    ctx.closePath();
+    ctx.fillStyle = scorch > 0.02 ? mixHex(shadeColor, theme.scorch, scorch * 0.65) : shadeColor;
+    ctx.fill();
+    ctx.stroke();
   }
 
   _drawCar(ctx, c, camera, theme, lineScale) {
@@ -1121,28 +1170,28 @@ export class IsoRenderer {
     const y0 = c.y - d * 0.5, y1 = c.y + d * 0.5;
     const z0 = c.z, z1 = c.z + h;
 
-    const t00 = camera.project(x0, y0, z1);
-    const t10 = camera.project(x1, y0, z1);
-    const t11 = camera.project(x1, y1, z1);
-    const t01 = camera.project(x0, y1, z1);
-    const b11 = camera.project(x1, y1, z0);
-    const b10 = camera.project(x1, y0, z0);
-    const b01 = camera.project(x0, y1, z0);
+    camera.proj(x0, y0, z1); const t00x = camera.px, t00y = camera.py;
+    camera.proj(x1, y0, z1); const t10x = camera.px, t10y = camera.py;
+    camera.proj(x1, y1, z1); const t11x = camera.px, t11y = camera.py;
+    camera.proj(x0, y1, z1); const t01x = camera.px, t01y = camera.py;
+    camera.proj(x1, y1, z0); const b11x = camera.px, b11y = camera.py;
+    camera.proj(x1, y0, z0); const b10x = camera.px, b10y = camera.py;
+    camera.proj(x0, y1, z0); const b01x = camera.px, b01y = camera.py;
 
     ctx.strokeStyle = theme.ink;
     ctx.lineWidth = 0.85 * lineScale;
     ctx.fillStyle = c.tone === 'accent' ? theme.carAccent : theme.carFill;
 
     ctx.beginPath();
-    ctx.moveTo(t10.x, t10.y); ctx.lineTo(t11.x, t11.y); ctx.lineTo(b11.x, b11.y); ctx.lineTo(b10.x, b10.y);
+    ctx.moveTo(t10x, t10y); ctx.lineTo(t11x, t11y); ctx.lineTo(b11x, b11y); ctx.lineTo(b10x, b10y);
     ctx.closePath(); ctx.fill(); ctx.stroke();
 
     ctx.beginPath();
-    ctx.moveTo(t11.x, t11.y); ctx.lineTo(t01.x, t01.y); ctx.lineTo(b01.x, b01.y); ctx.lineTo(b11.x, b11.y);
+    ctx.moveTo(t11x, t11y); ctx.lineTo(t01x, t01y); ctx.lineTo(b01x, b01y); ctx.lineTo(b11x, b11y);
     ctx.closePath(); ctx.fill(); ctx.stroke();
 
     ctx.beginPath();
-    ctx.moveTo(t00.x, t00.y); ctx.lineTo(t10.x, t10.y); ctx.lineTo(t11.x, t11.y); ctx.lineTo(t01.x, t01.y);
+    ctx.moveTo(t00x, t00y); ctx.lineTo(t10x, t10y); ctx.lineTo(t11x, t11y); ctx.lineTo(t01x, t01y);
     ctx.closePath(); ctx.fill(); ctx.stroke();
   }
 
@@ -1358,47 +1407,50 @@ export class IsoRenderer {
   }
 
   _drawParticle(ctx, p, camera, theme) {
-    const pt = camera.project(p.x, p.y, p.z);
+    camera.proj(p.x, p.y, p.z);
+    const px = camera.px;
+    const py = camera.py;
     const alpha = clamp(p.life / p.maxLife, 0, 1);
 
     if (p.kind === 'shard') {
       const s = p.size * camera.zoom;
-      ctx.save();
       ctx.globalAlpha = alpha;
       ctx.fillStyle = theme.glassFill;
       ctx.strokeStyle = theme.ink;
       ctx.lineWidth = 0.8;
       ctx.beginPath();
-      ctx.moveTo(pt.x, pt.y - s);
-      ctx.lineTo(pt.x + s * 0.8, pt.y + s * 0.5);
-      ctx.lineTo(pt.x - s * 0.6, pt.y + s * 0.7);
+      ctx.moveTo(px, py - s);
+      ctx.lineTo(px + s * 0.8, py + s * 0.5);
+      ctx.lineTo(px - s * 0.6, py + s * 0.7);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
-      ctx.restore();
+      ctx.globalAlpha = 1;
       return;
     }
 
     const r = Math.max(1.2, p.size * camera.zoom * 0.52);
-    ctx.save();
-    ctx.globalAlpha = p.kind === 'fire' ? alpha * 0.92 : alpha * 0.76;
-    ctx.fillStyle =
-      p.kind === 'fire' ? theme.fireFill : p.kind === 'dust' ? theme.dustFill : theme.smokeFill;
-    ctx.strokeStyle = p.kind === 'fire' ? theme.ink : theme.inkSoft;
-    ctx.lineWidth = p.kind === 'fire' ? 1.1 : 0.9;
+    const isFire = p.kind === 'fire';
+    ctx.globalAlpha = isFire ? alpha * 0.92 : alpha * 0.76;
+    ctx.fillStyle = isFire ? theme.fireFill : p.kind === 'dust' ? theme.dustFill : theme.smokeFill;
 
     ctx.beginPath();
-    ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+    ctx.arc(px, py, r, 0, Math.PI * 2);
     ctx.fill();
-    ctx.stroke();
 
-    if (p.kind === 'fire' && alpha > 0.45) {
+    if (isFire || r >= 3.5) {
+      ctx.strokeStyle = isFire ? theme.ink : theme.inkSoft;
+      ctx.lineWidth = isFire ? 1.1 : 0.9;
+      ctx.stroke();
+    }
+
+    if (isFire && alpha > 0.45) {
       ctx.fillStyle = theme.fireCore;
       ctx.beginPath();
-      ctx.arc(pt.x, pt.y, r * 0.45, 0, Math.PI * 2);
+      ctx.arc(px, py, r * 0.45, 0, Math.PI * 2);
       ctx.fill();
     }
-    ctx.restore();
+    ctx.globalAlpha = 1;
   }
 
   _drawC4Overlay(ctx, weapons, camera, theme) {

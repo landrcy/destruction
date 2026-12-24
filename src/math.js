@@ -51,6 +51,10 @@ export class IsoCamera {
     this.sinY = Math.sin(this.yaw);
     this.cosP = Math.cos(this.pitch);
     this.sinP = Math.sin(this.pitch);
+
+    // Zero-allocation scratch outputs for hot rendering loops
+    this.px = 0;
+    this.py = 0;
   }
 
   resize(width, height) {
@@ -65,8 +69,12 @@ export class IsoCamera {
     }
   }
 
+  // Subtle, crisp architectural micro-shake (never jarring or stacked!)
   addShake(amount) {
-    this.shakeAmp = Math.min(28, Math.max(this.shakeAmp, amount) + amount * 0.22);
+    const scaled = Math.min(4.2, amount * 0.24);
+    if (scaled > this.shakeAmp) {
+      this.shakeAmp = scaled;
+    }
   }
 
   rotateStep(dir) {
@@ -105,16 +113,26 @@ export class IsoCamera {
     this.cosP = Math.cos(this.pitch);
     this.sinP = Math.sin(this.pitch);
 
-    if (this.shakeAmp > 0.05) {
-      this.shakeTime += dt * 58;
-      this.shakeX = (Math.sin(this.shakeTime * 1.7) + Math.cos(this.shakeTime * 2.9) * 0.5) * this.shakeAmp;
-      this.shakeY = (Math.cos(this.shakeTime * 2.1) + Math.sin(this.shakeTime * 3.3) * 0.5) * this.shakeAmp;
-      this.shakeAmp *= Math.exp(-7.5 * dt);
+    if (this.shakeAmp > 0.08) {
+      this.shakeTime += dt * 42;
+      this.shakeX = Math.sin(this.shakeTime * 1.5) * this.shakeAmp;
+      this.shakeY = Math.cos(this.shakeTime * 2.0) * this.shakeAmp * 0.65;
+      this.shakeAmp *= Math.exp(-18.0 * dt);
     } else {
       this.shakeAmp = 0;
       this.shakeX = 0;
       this.shakeY = 0;
     }
+  }
+
+  // Zero-allocation projection into this.px / this.py for hot loops!
+  proj(x, y, z) {
+    const dx = x - this.cx;
+    const dy = y - this.cy;
+    const rx = dx * this.cosY - dy * this.sinY;
+    const ry = dx * this.sinY + dy * this.cosY;
+    this.px = this.width * 0.5 + rx * this.zoom + this.shakeX;
+    this.py = this.height * 0.58 + ry * this.sinP * this.zoom - z * this.cosP * this.zoom + this.shakeY;
   }
 
   // Project 3D world point (x, y, z) to 2D canvas coordinates

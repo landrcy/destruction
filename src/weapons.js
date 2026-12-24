@@ -428,7 +428,7 @@ export class WeaponSystem {
         duration: 1.45,
         hitBlocks: new Set(),
       });
-      this.camera.addShake(8.5);
+      this.camera.addShake(4.8);
       if (this.audio) this.audio.playSonic();
     } else if (id === 'meteors') {
       const nx = vec.nx;
@@ -606,7 +606,7 @@ export class WeaponSystem {
       });
     }
 
-    this.camera.addShake(8.0);
+    this.camera.addShake(5.0);
     if (this.audio) this.audio.playRailgun();
   }
 
@@ -638,7 +638,6 @@ export class WeaponSystem {
       trail: [],
     });
 
-    this.camera.addShake(1.3);
     if (this.audio) this.audio.playCannon();
   }
 
@@ -705,7 +704,7 @@ export class WeaponSystem {
         hitBuildings: new Set(),
         age: 0,
       });
-      this.camera.addShake(11.5);
+      this.camera.addShake(6.5);
       if (this.audio) this.audio.playQuake();
     } else if (id === 'vortex') {
       this.vortices.push({
@@ -833,8 +832,7 @@ export class WeaponSystem {
         lifetime: 12 + Math.random() * 4,
         seed: Math.floor(Math.random() * 1e6),
       });
-      if (this.world.craters.length > 100) this.world.craters.shift();
-      this.camera.addShake(1.2);
+      if (this.world.craters.length > 65) this.world.craters.shift();
     }
   }
 
@@ -901,7 +899,6 @@ export class WeaponSystem {
         maxLife: 0.47,
       });
     }
-    this.camera.addShake(1.1);
   }
 
   update(dt) {
@@ -922,7 +919,7 @@ export class WeaponSystem {
           ejectSpeed: 10.5,
           craterScale: 0.48,
         });
-        this.camera.addShake(5.8);
+        this.camera.addShake(3.6);
         this.c4DetonateQueue.splice(i, 1);
       }
     }
@@ -1006,7 +1003,7 @@ export class WeaponSystem {
           silent: p.kind === 'cannon',
           craterScale: p.kind === 'cannon' ? 0.36 : 0.56,
         });
-        this.camera.addShake(p.kind === 'rocket' ? 5.5 : 1.7);
+        this.camera.addShake(p.kind === 'rocket' ? 3.2 : 0.7);
         this.directProjectiles.splice(i, 1);
       }
     }
@@ -1129,7 +1126,7 @@ export class WeaponSystem {
           ejectSpeed: 15.5,
           shockWidth: 2.8,
         });
-        this.camera.addShake(11.0);
+        this.camera.addShake(6.2);
         this.drills.splice(i, 1);
       }
     }
@@ -1182,12 +1179,12 @@ export class WeaponSystem {
             power: s.power,
           });
           if (this.audio) this.audio.playDrill();
-          this.camera.addShake(4.0);
+          this.camera.addShake(2.2);
         } else {
           this.world.explode(s.tx, s.ty, s.tz, s.radius, s.power, {
             ignite: s.kind === 'carpet' || s.kind === 'meteor',
           });
-          this.camera.addShake(s.kind === 'meteor' ? 7.4 : s.kind === 'artillery' ? 6.8 : 5.4);
+          this.camera.addShake(s.kind === 'meteor' ? 4.4 : s.kind === 'artillery' ? 4.2 : 3.2);
         }
         this.shells.splice(i, 1);
       }
@@ -1209,7 +1206,7 @@ export class WeaponSystem {
         r.z = r.r * 0.7;
         if (Math.abs(r.vz) > 4.2) {
           this.world.explode(r.x, r.y, 0.2, 2.8, 280, { fireball: false, ejectSpeed: 8.5 });
-          this.camera.addShake(5.0);
+          this.camera.addShake(2.8);
           r.vz = Math.abs(r.vz) * 0.42;
           r.vx *= 0.85;
           r.vy *= 0.85;
@@ -1270,7 +1267,7 @@ export class WeaponSystem {
               bldg.dirty = true;
             }
           }
-          this.camera.addShake(3.4);
+          this.camera.addShake(1.6);
           if (this.audio) this.audio.playImpact(0.95);
         }
       }
@@ -1437,8 +1434,6 @@ export class WeaponSystem {
         }
       }
 
-      this.camera.addShake(1.6);
-
       if (v.age >= v.duration) {
         this.world.explode(v.x, v.y, v.z, 8.2, 420, {
           ejectSpeed: 22,
@@ -1446,7 +1441,7 @@ export class WeaponSystem {
           fireball: false,
           noCrater: true,
         });
-        this.camera.addShake(12);
+        this.camera.addShake(7.5);
         this.vortices.splice(i, 1);
       }
     }
@@ -1462,7 +1457,7 @@ export class WeaponSystem {
   _detonateNuke(x, y, z) {
     this.world.flash = 1.0;
     this.world.flashInvert = 1.0;
-    this.camera.addShake(24);
+    this.camera.addShake(16);
 
     this.world.explode(x, y, z, 16.0, 860, {
       ignite: true,
