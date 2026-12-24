@@ -2,7 +2,7 @@
 // Lazy-fracture intact proxy rendering, batched shadows, zero-alloc hot loops & live aim overlays
 import { clamp } from './math.js';
 import { MATERIALS, WORLD_HALF } from './city.js';
-import { packGridKey } from './physics.js';
+import { packGridKey, fillAxisRotationMatrix } from './physics.js';
 
 const THEMES = {
   light: {
@@ -23,8 +23,8 @@ const THEMES = {
     scorch: '#26262a',
     vermilion: '#ef4444',
     amber: '#f97316',
-    smokeFill: '#f1f0eb',
-    dustFill: '#e4e2da',
+    smokeFill: '#eeece5',
+    dustFill: '#d5d1c4',
     fireFill: '#ef4444',
     fireCore: '#fff7ed',
     glassFill: 'rgba(218, 234, 245, 0.85)',
@@ -50,7 +50,7 @@ const THEMES = {
     vermilion: '#f87171',
     amber: '#fb923c',
     smokeFill: '#242832',
-    dustFill: '#2c313d',
+    dustFill: '#394152',
     fireFill: '#f87171',
     fireCore: '#fef2f2',
     glassFill: 'rgba(125, 180, 215, 0.55)',
@@ -186,12 +186,12 @@ export class IsoRenderer {
     drawList.length = 0;
     let poolIdx = 0;
 
-    const pushDraw = (kind, depth, obj, x, y, z) => {
+    const pushDraw = (kind, depth, obj, x, y, z, extra = null) => {
       let item;
       if (poolIdx < drawPool.length) {
         item = drawPool[poolIdx++];
       } else {
-        item = { kind: '', depth: 0, obj: null, x: 0, y: 0, z: 0 };
+        item = { kind: '', depth: 0, obj: null, x: 0, y: 0, z: 0, extra: null };
         drawPool.push(item);
         poolIdx++;
       }
@@ -201,6 +201,7 @@ export class IsoRenderer {
       item.x = x;
       item.y = y;
       item.z = z;
+      item.extra = extra;
       drawList.push(item);
     };
 
@@ -267,12 +268,38 @@ export class IsoRenderer {
       }
     }
 
-    // Settled rubble (with shrink & fade!)
+    // Cohesive falling building sections (whole tipping towers/slabs!)
+    const chunks = world.fallingChunks;
+    if (chunks && chunks.length > 0) {
+      for (let ci = 0; ci < chunks.length; ci++) {
+        const ch = chunks[ci];
+        if (!ch._mat) ch._mat = new Float64Array(9);
+        fillAxisRotationMatrix(ch.axisX, ch.axisY, ch.angle, ch._mat);
+        const m = ch._mat;
+        const m0 = m[0], m1 = m[1], m2 = m[2];
+        const m3 = m[3], m4 = m[4], m5 = m[5];
+        const m6 = m[6], m7 = m[7], m8 = m[8];
+        const cBlocks = ch.blocks;
+        for (let k = 0; k < cBlocks.length; k++) {
+          const cb = cBlocks[k];
+          if (!cb.alive || !cb.exterior) continue;
+          const wx = ch.x + m0 * cb.lx + m1 * cb.ly + m2 * cb.lz;
+          const wy = ch.y + m3 * cb.lx + m4 * cb.ly + m5 * cb.lz;
+          const wz = ch.z + m6 * cb.lx + m7 * cb.ly + m8 * cb.lz;
+          camera.proj(wx, wy, wz);
+          if (camera.px < -75 || camera.px > w + 75 || camera.py < -90 || camera.py > h + 90) continue;
+          pushDraw('chunkBlock', camera.depth(wx, wy, wz), cb, wx, wy, wz, ch);
+        }
+      }
+    }
+
+    // Settled rubble (with 3D pile stacking + shrink & fade!)
     for (let i = 0; i < world.rubble.length; i++) {
       const r = world.rubble[i];
-      camera.proj(r.x, r.y, r.h * 0.5);
+      const rzMid = (r.z || 0) + r.h * 0.5;
+      camera.proj(r.x, r.y, rzMid);
       if (camera.px < -40 || camera.px > w + 40 || camera.py < -40 || camera.py > h + 40) continue;
-      pushDraw('rubble', camera.depth(r.x, r.y, r.h * 0.5) - 0.04, r, 0, 0, 0);
+      pushDraw('rubble', camera.depth(r.x, r.y, rzMid) - 0.04, r, 0, 0, 0);
     }
 
     // Tumbling 3D debris prisms
@@ -329,6 +356,9 @@ export class IsoRenderer {
           break;
         case 'block':
           this._drawBlock(ctx, item.obj, item.x, item.y, item.z, camera, vd, theme, lineScale, blockGrid, showBlockWindows);
+          break;
+        case 'chunkBlock':
+          this._drawChunkBlock(ctx, item.obj, item.extra, item.x, item.y, item.z, camera, vd, theme, lineScale);
           break;
         case 'rubble':
           this._drawRubble(ctx, item.obj, camera, theme, lineScale);
@@ -1008,7 +1038,7 @@ export class IsoRenderer {
     ctx.stroke();
   }
 
-  // Settled broken rubble chunk with smooth shrink & fade (zero allocations!)
+  // Settled broken rubble chunk with 3D pile stacking + smooth shrink & fade (zero allocations!)
   _drawRubble(ctx, r, camera, theme, lineScale) {
     const scale = r.scale ?? 1;
     const alpha = r.alpha ?? 1;
@@ -1020,7 +1050,8 @@ export class IsoRenderer {
     const sin = Math.sin(r.yaw);
     const hw = r.w * 0.5 * scale;
     const hd = r.d * 0.5 * scale;
-    const rh = r.h * scale;
+    const rz0 = r.z || 0;
+    const rz1 = rz0 + r.h * scale;
 
     const rx = r.x, ry = r.y;
     const hwC = hw * cos, hwS = hw * sin;
@@ -1032,15 +1063,15 @@ export class IsoRenderer {
     const w2x = rx + hwC - hdS, w2y = ry + hwS + hdC;
     const w3x = rx - hwC - hdS, w3y = ry - hwS + hdC;
 
-    camera.proj(w0x, w0y, rh); _rubTopX[0] = camera.px; _rubTopY[0] = camera.py;
-    camera.proj(w1x, w1y, rh); _rubTopX[1] = camera.px; _rubTopY[1] = camera.py;
-    camera.proj(w2x, w2y, rh); _rubTopX[2] = camera.px; _rubTopY[2] = camera.py;
-    camera.proj(w3x, w3y, rh); _rubTopX[3] = camera.px; _rubTopY[3] = camera.py;
+    camera.proj(w0x, w0y, rz1); _rubTopX[0] = camera.px; _rubTopY[0] = camera.py;
+    camera.proj(w1x, w1y, rz1); _rubTopX[1] = camera.px; _rubTopY[1] = camera.py;
+    camera.proj(w2x, w2y, rz1); _rubTopX[2] = camera.px; _rubTopY[2] = camera.py;
+    camera.proj(w3x, w3y, rz1); _rubTopX[3] = camera.px; _rubTopY[3] = camera.py;
 
-    camera.proj(w0x, w0y, 0); _rubBotX[0] = camera.px; _rubBotY[0] = camera.py;
-    camera.proj(w1x, w1y, 0); _rubBotX[1] = camera.px; _rubBotY[1] = camera.py;
-    camera.proj(w2x, w2y, 0); _rubBotX[2] = camera.px; _rubBotY[2] = camera.py;
-    camera.proj(w3x, w3y, 0); _rubBotX[3] = camera.px; _rubBotY[3] = camera.py;
+    camera.proj(w0x, w0y, rz0); _rubBotX[0] = camera.px; _rubBotY[0] = camera.py;
+    camera.proj(w1x, w1y, rz0); _rubBotX[1] = camera.px; _rubBotY[1] = camera.py;
+    camera.proj(w2x, w2y, rz0); _rubBotX[2] = camera.px; _rubBotY[2] = camera.py;
+    camera.proj(w3x, w3y, rz0); _rubBotX[3] = camera.px; _rubBotY[3] = camera.py;
 
     const fadeAlpha = clamp(alpha, 0, 1);
     if (fadeAlpha < 0.99) ctx.globalAlpha = fadeAlpha;
@@ -1072,6 +1103,50 @@ export class IsoRenderer {
     ctx.fill();
     ctx.stroke();
     if (fadeAlpha < 0.99) ctx.globalAlpha = 1;
+  }
+
+  // Zero-alloc rotated block belonging to a cohesive toppling building section (reuses ch._mat!)
+  _drawChunkBlock(ctx, cb, ch, wx, wy, wz, camera, vd, theme, lineScale) {
+    const mat = MATERIALS[cb.material] || MATERIALS.concrete;
+    const pal = mat[this.themeName];
+    const m = ch._mat;
+    const m00 = m[0], m01 = m[1], m02 = m[2];
+    const m10 = m[3], m11 = m[4], m12 = m[5];
+    const m20 = m[6], m21 = m[7], m22 = m[8];
+
+    // Slight 1.018 scale overlap keeps adjacent blocks sealed into a cohesive architectural slab
+    const dw = cb.w * 1.018;
+    const dd = cb.d * 1.018;
+    const dh = cb.h * 1.018;
+    for (let i = 0; i < 8; i++) {
+      const v = CUBE_VERTS[i];
+      const lx = v[0] * dw;
+      const ly = v[1] * dd;
+      const lz = v[2] * dh;
+      camera.proj(
+        wx + m00 * lx + m01 * ly + m02 * lz,
+        wy + m10 * lx + m11 * ly + m12 * lz,
+        wz + m20 * lx + m21 * ly + m22 * lz
+      );
+      _debX[i] = camera.px;
+      _debY[i] = camera.py;
+    }
+
+    ctx.strokeStyle = theme.ink;
+    ctx.lineWidth = 1.05 * lineScale;
+    const scorch = cb.scorch;
+
+    const dotZ = m02 * vd.x + m12 * vd.y + m22 * vd.z;
+    if (dotZ > 0.01) this._drawDebrisFace(ctx, FACE_PZ, m02, m12, m22, pal, theme, scorch);
+    else if (dotZ < -0.01) this._drawDebrisFace(ctx, FACE_NZ, -m02, -m12, -m22, pal, theme, scorch);
+
+    const dotX = m00 * vd.x + m10 * vd.y + m20 * vd.z;
+    if (dotX > 0.01) this._drawDebrisFace(ctx, FACE_PX, m00, m10, m20, pal, theme, scorch);
+    else if (dotX < -0.01) this._drawDebrisFace(ctx, FACE_NX, -m00, -m10, -m20, pal, theme, scorch);
+
+    const dotY = m01 * vd.x + m11 * vd.y + m21 * vd.z;
+    if (dotY > 0.01) this._drawDebrisFace(ctx, FACE_PY, m01, m11, m21, pal, theme, scorch);
+    else if (dotY < -0.01) this._drawDebrisFace(ctx, FACE_NY, -m01, -m11, -m21, pal, theme, scorch);
   }
 
   // Zero-allocation 3D tumbling debris prism (single 3x3 Euler matrix instead of 14x rotatePoint3D!)
@@ -1429,16 +1504,17 @@ export class IsoRenderer {
       return;
     }
 
-    const r = Math.max(1.2, p.size * camera.zoom * 0.52);
     const isFire = p.kind === 'fire';
-    ctx.globalAlpha = isFire ? alpha * 0.92 : alpha * 0.76;
-    ctx.fillStyle = isFire ? theme.fireFill : p.kind === 'dust' ? theme.dustFill : theme.smokeFill;
+    const isDust = p.kind === 'dust';
+    const r = Math.max(1.3, p.size * camera.zoom * (isDust ? 0.58 : 0.52));
+    ctx.globalAlpha = isFire ? alpha * 0.92 : isDust ? alpha * 0.85 : alpha * 0.76;
+    ctx.fillStyle = isFire ? theme.fireFill : isDust ? theme.dustFill : theme.smokeFill;
 
     ctx.beginPath();
     ctx.arc(px, py, r, 0, Math.PI * 2);
     ctx.fill();
 
-    if (isFire || r >= 3.5) {
+    if (isFire || r >= 2.6) {
       ctx.strokeStyle = isFire ? theme.ink : theme.inkSoft;
       ctx.lineWidth = isFire ? 1.1 : 0.9;
       ctx.stroke();

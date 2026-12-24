@@ -1,12 +1,13 @@
-// Lazy-Fracture Structural Collapse Engine, Integer Spatial Grid, Shrink-Fade & Sparse Rewind
+// Lazy-Fracture Structural Collapse Engine, Cohesive Falling Chunks, 3D Debris Collisions & Sparse Rewind
 import { clamp } from './math.js';
 import { WORLD_HALF, materializeBuildingBlocks } from './city.js';
 
 const GRAVITY = 25.0;
-const MAX_ACTIVE_DEBRIS = 170;
-const MAX_SETTLED_RUBBLE = 220;
-const MAX_PARTICLES = 175;
+const MAX_ACTIVE_DEBRIS = 175;
+const MAX_SETTLED_RUBBLE = 230;
+const MAX_PARTICLES = 240;
 const MAX_CRATERS = 65;
+const MAX_FALLING_CHUNKS = 18;
 
 const HISTORY_STEP = 0.1; // 10 Hz flat typed-array keyframes -> zero GC pauses!
 const MAX_HISTORY_FRAMES = 160; // 16 seconds of smooth rewind tape
@@ -19,6 +20,29 @@ export function packGridKey(gx, gy, gz) {
   return ((gx + 64) << 13) | ((gy + 64) << 6) | (gz & 63);
 }
 
+// 2D XY spatial hash cell key for fast debris/rubble collision lookup
+function packCell2D(cx, cy) {
+  return ((cx + 256) << 10) | ((cy + 256) & 1023);
+}
+
+// Compute 3x3 Rodrigues rotation matrix for horizontal axis (kx, ky, 0) & angle
+export function fillAxisRotationMatrix(kx, ky, angle, out) {
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  const omc = 1 - c;
+  out[0] = c + kx * kx * omc;
+  out[1] = kx * ky * omc;
+  out[2] = ky * s;
+  out[3] = ky * kx * omc;
+  out[4] = c + ky * ky * omc;
+  out[5] = -kx * s;
+  out[6] = -ky * s;
+  out[7] = kx * s;
+  out[8] = c;
+}
+
+const _chunkMat = new Float64Array(9);
+
 export class DestructionWorld {
   constructor(city, audio) {
     this.city = city;
@@ -26,6 +50,7 @@ export class DestructionWorld {
 
     this.debris = [];
     this.rubble = [];
+    this.fallingChunks = [];
     this.particles = [];
     this.shockwaves = [];
     this.craters = [];
@@ -39,6 +64,11 @@ export class DestructionWorld {
     this.blockGrid = new Map();
     this.fracturedBuildings = new Set();
 
+    // Reusable 2D spatial hash maps (pooled buckets -> zero per-frame GC!)
+    this._debrisGrid = new Map();
+    this._rubbleGrid = new Map();
+    this._bucketPool = [];
+
     // Sparse Flat-Buffer Rewind Ring Buffer
     this.history = [];
     this.historyAccum = 0;
@@ -46,6 +76,24 @@ export class DestructionWorld {
     this.rewindAccum = 0;
     this.simTime = 0;
     this.captureSnapshot();
+  }
+
+  _clearSpatialGrid(grid) {
+    for (const bucket of grid.values()) {
+      bucket.length = 0;
+      this._bucketPool.push(bucket);
+    }
+    grid.clear();
+  }
+
+  _insertSpatial2D(grid, cx, cy, index) {
+    const key = packCell2D(cx, cy);
+    let bucket = grid.get(key);
+    if (!bucket) {
+      bucket = this._bucketPool.length > 0 ? this._bucketPool.pop() : [];
+      grid.set(key, bucket);
+    }
+    bucket.push(index);
   }
 
   ensureFractured(bldg) {
@@ -161,7 +209,7 @@ export class DestructionWorld {
     return (this.history.length - 1) * HISTORY_STEP;
   }
 
-  // Flat Float32Array sparse snapshot -> 100x fewer JS heap allocations & zero GC pauses!
+  // Flat Float32Array sparse snapshot -> 100x fewer JS heap allocations & smooth whole-chunk rewind!
   captureSnapshot() {
     const bldgSnaps = [];
     for (const bldg of this.fracturedBuildings) {
@@ -181,6 +229,23 @@ export class DestructionWorld {
       bldgSnaps.push({ id: bldg.id, alive, hp, scorch, sagZ });
     }
 
+    const chunkSnaps = [];
+    for (let i = 0; i < this.fallingChunks.length; i++) {
+      const ch = this.fallingChunks[i];
+      const n = ch.blocks.length;
+      const mask = new Uint8Array(n);
+      for (let k = 0; k < n; k++) mask[k] = ch.blocks[k].alive ? 1 : 0;
+      chunkSnaps.push({
+        buildingId: ch.buildingId,
+        x: ch.x, y: ch.y, z: ch.z,
+        axisX: ch.axisX, axisY: ch.axisY,
+        tipX: ch.tipX, tipY: ch.tipY,
+        angle: ch.angle,
+        blocksRef: ch.blocks,
+        mask,
+      });
+    }
+
     const dn = this.debris.length;
     const debrisBuf = new Float32Array(dn * 11);
     for (let i = 0; i < dn; i++) {
@@ -194,15 +259,16 @@ export class DestructionWorld {
     }
 
     const rn = this.rubble.length;
-    const rubbleBuf = new Float32Array(rn * 11);
+    const rubbleBuf = new Float32Array(rn * 12);
     for (let i = 0; i < rn; i++) {
       const r = this.rubble[i];
-      const o = i * 11;
-      rubbleBuf[o] = r.x; rubbleBuf[o + 1] = r.y; rubbleBuf[o + 2] = r.h;
-      rubbleBuf[o + 3] = r.yaw; rubbleBuf[o + 4] = r.w; rubbleBuf[o + 5] = r.d;
-      rubbleBuf[o + 6] = MAT_LIST.indexOf(r.material);
-      rubbleBuf[o + 7] = r.scorch; rubbleBuf[o + 8] = r.age;
-      rubbleBuf[o + 9] = r.lifetime; rubbleBuf[o + 10] = r.scale;
+      const o = i * 12;
+      rubbleBuf[o] = r.x; rubbleBuf[o + 1] = r.y; rubbleBuf[o + 2] = r.z;
+      rubbleBuf[o + 3] = r.h; rubbleBuf[o + 4] = r.yaw;
+      rubbleBuf[o + 5] = r.w; rubbleBuf[o + 6] = r.d;
+      rubbleBuf[o + 7] = MAT_LIST.indexOf(r.material);
+      rubbleBuf[o + 8] = r.scorch; rubbleBuf[o + 9] = r.age;
+      rubbleBuf[o + 10] = r.lifetime; rubbleBuf[o + 11] = r.scale;
     }
 
     const cn = this.craters.length;
@@ -248,6 +314,7 @@ export class DestructionWorld {
 
     this.history.push({
       buildings: bldgSnaps,
+      chunks: chunkSnaps,
       destroyedBlocks: this.destroyedBlocks,
       damageValue: this.damageValue,
       debrisBuf,
@@ -313,15 +380,43 @@ export class DestructionWorld {
     this.destroyedBlocks = snap.destroyedBlocks;
     this.damageValue = snap.damageValue;
 
+    // Restore cohesive falling chunks so whole toppling skyscrapers smoothly rewind upright!
+    const csnaps = snap.chunks || [];
+    this.fallingChunks = new Array(csnaps.length);
+    for (let i = 0; i < csnaps.length; i++) {
+      const cs = csnaps[i];
+      let aliveCount = 0;
+      for (let k = 0; k < cs.blocksRef.length; k++) {
+        const isAlive = cs.mask[k] === 1;
+        cs.blocksRef[k].alive = isAlive;
+        if (isAlive) aliveCount++;
+      }
+      this.fallingChunks[i] = {
+        buildingId: cs.buildingId,
+        x: cs.x, y: cs.y, z: cs.z,
+        vx: 0, vy: 0, vz: 0,
+        axisX: cs.axisX, axisY: cs.axisY,
+        tipX: cs.tipX, tipY: cs.tipY,
+        angle: cs.angle, angVel: 0.6,
+        blocks: cs.blocksRef,
+        aliveCount,
+        age: 0,
+        dustAccum: 0,
+      };
+    }
+
     const db = snap.debrisBuf;
     const dn = db.length / 11;
     this.debris = new Array(dn);
     for (let i = 0; i < dn; i++) {
       const o = i * 11;
+      const w = db[o + 6], d = db[o + 7], h = db[o + 8];
       this.debris[i] = {
         x: db[o], y: db[o + 1], z: db[o + 2],
         rx: db[o + 3], ry: db[o + 4], rz: db[o + 5],
-        w: db[o + 6], d: db[o + 7], h: db[o + 8],
+        w, d, h,
+        rad: (w + d + h) * 0.19,
+        mass: Math.max(0.25, w * d * h),
         material: MAT_LIST[db[o + 9]] || 'concrete',
         scorch: db[o + 10],
         vx: 0, vy: 0, vz: 0, vrx: 0, vry: 0, vrz: 0,
@@ -330,16 +425,18 @@ export class DestructionWorld {
     }
 
     const rb = snap.rubbleBuf;
-    const rn = rb.length / 11;
+    const rn = rb.length / 12;
     this.rubble = new Array(rn);
     for (let i = 0; i < rn; i++) {
-      const o = i * 11;
-      const scale = rb[o + 10];
+      const o = i * 12;
+      const scale = rb[o + 11];
+      const w = rb[o + 5], d = rb[o + 6];
       this.rubble[i] = {
-        x: rb[o], y: rb[o + 1], z: 0, h: rb[o + 2],
-        yaw: rb[o + 3], w: rb[o + 4], d: rb[o + 5],
-        material: MAT_LIST[rb[o + 6]] || 'concrete',
-        scorch: rb[o + 7], age: rb[o + 8], lifetime: rb[o + 9],
+        x: rb[o], y: rb[o + 1], z: rb[o + 2],
+        h: rb[o + 3], yaw: rb[o + 4], w, d,
+        rad: Math.max(w, d) * 0.44,
+        material: MAT_LIST[rb[o + 7]] || 'concrete',
+        scorch: rb[o + 8], age: rb[o + 9], lifetime: rb[o + 10],
         scale, alpha: clamp(scale, 0, 1),
       };
     }
@@ -629,27 +726,32 @@ export class DestructionWorld {
   spawnDebris(d) {
     if (this.debris.length >= MAX_ACTIVE_DEBRIS) {
       const old = this.debris.shift();
-      if (old && old.z < 1.8) this._pushRubble(old);
+      if (old && old.z < 2.2) this._pushRubble(old, Math.max(0, old.z - old.h * 0.35));
     }
-    this.debris.push({ ...d, age: 0, bounces: 0 });
+    const rad = (d.w + d.d + d.h) * 0.19;
+    const mass = Math.max(0.25, d.w * d.d * d.h);
+    this.debris.push({ ...d, rad, mass, age: 0, bounces: 0 });
   }
 
-  _pushRubble(d) {
+  _pushRubble(d, settleZ = 0) {
     if (this.rubble.length >= MAX_SETTLED_RUBBLE) {
       this.rubble.shift();
     }
+    const w = d.w * 0.9;
+    const dep = d.d * 0.9;
     this.rubble.push({
       x: d.x,
       y: d.y,
-      z: 0,
-      w: d.w * 0.9,
-      d: d.d * 0.9,
+      z: clamp(settleZ, 0, 2.2),
+      w,
+      d: dep,
       h: Math.min(d.h * 0.56, 0.42),
+      rad: Math.max(w, dep) * 0.44,
       yaw: d.rz,
       material: d.material,
       scorch: clamp(d.scorch + 0.16, 0, 1),
       age: 0,
-      lifetime: 9.0 + Math.random() * 4.5,
+      lifetime: 9.5 + Math.random() * 4.5,
       scale: 1.0,
       alpha: 1.0,
     });
@@ -662,28 +764,182 @@ export class DestructionWorld {
     this.particles.push(p);
   }
 
+  spawnDust(x, y, z, vx, vy, vz, size, life = 1.35) {
+    this.spawnParticle({
+      kind: 'dust',
+      x,
+      y,
+      z: Math.max(0.12, z),
+      vx,
+      vy,
+      vz,
+      size,
+      life,
+      maxLife: life,
+    });
+  }
+
   spawnBlastVFX(x, y, z, radius, withFire = true) {
-    const count = Math.min(24, Math.max(7, Math.round(radius * 4.5)));
+    const count = Math.min(26, Math.max(8, Math.round(radius * 4.8)));
     for (let i = 0; i < count; i++) {
       const ang = Math.random() * Math.PI * 2;
       const spd = (0.4 + Math.random() * 0.9) * (1.7 + radius * 0.85);
-      const isFire = withFire && i < count * 0.42;
+      const isFire = withFire && i < count * 0.36;
+      const isDust = !isFire && i >= count * 0.62;
       this.spawnParticle({
-        kind: isFire ? 'fire' : 'smoke',
-        x: x + Math.cos(ang) * radius * 0.18 * Math.random(),
-        y: y + Math.sin(ang) * radius * 0.18 * Math.random(),
-        z: Math.max(0.15, z + (Math.random() - 0.2) * radius * 0.35),
-        vx: Math.cos(ang) * spd * (isFire ? 0.55 : 0.72),
-        vy: Math.sin(ang) * spd * (isFire ? 0.55 : 0.72),
-        vz: (isFire ? 2.4 : 1.3) + Math.random() * (2.0 + radius * 0.6),
-        size: (isFire ? 0.34 : 0.45) * (0.7 + radius * 0.2) * (0.65 + Math.random() * 0.7),
-        life: isFire ? 0.26 + Math.random() * 0.32 : 1.15 + Math.random() * 1.35,
-        maxLife: isFire ? 0.58 : 2.5,
+        kind: isFire ? 'fire' : isDust ? 'dust' : 'smoke',
+        x: x + Math.cos(ang) * radius * (isDust ? 0.38 : 0.18) * Math.random(),
+        y: y + Math.sin(ang) * radius * (isDust ? 0.38 : 0.18) * Math.random(),
+        z: isDust ? Math.max(0.15, z * 0.45 + Math.random() * 0.6) : Math.max(0.15, z + (Math.random() - 0.2) * radius * 0.35),
+        vx: Math.cos(ang) * spd * (isFire ? 0.55 : isDust ? 0.95 : 0.7),
+        vy: Math.sin(ang) * spd * (isFire ? 0.55 : isDust ? 0.95 : 0.7),
+        vz: isDust ? 0.45 + Math.random() * 1.15 : (isFire ? 2.4 : 1.3) + Math.random() * (2.0 + radius * 0.6),
+        size: (isFire ? 0.34 : isDust ? 0.54 : 0.45) * (0.7 + radius * 0.19) * (0.65 + Math.random() * 0.7),
+        life: isFire ? 0.26 + Math.random() * 0.32 : isDust ? 1.3 + Math.random() * 1.15 : 1.15 + Math.random() * 1.25,
+        maxLife: isFire ? 0.58 : 2.45,
       });
     }
   }
 
-  // Self-Calibrated Floor Capacity & Impact-Point Progressive Collapse Solver (runs ONLY on dirty fractured buildings!)
+  // Detach a connected group of blocks as ONE cohesive rigid-body tipping section!
+  _spawnFallingChunk(bldg, compBlocks, tipX, tipY) {
+    if (compBlocks.length === 0) return;
+
+    if (this.fallingChunks.length >= MAX_FALLING_CHUNKS) {
+      const oldest = this.fallingChunks.shift();
+      if (oldest) this._shatterRemainingChunk(oldest);
+    }
+
+    let avgX = 0, avgY = 0, minZ = Infinity, maxZ = -Infinity;
+    const compSet = new Set();
+    for (let i = 0; i < compBlocks.length; i++) {
+      const b = compBlocks[i];
+      avgX += b.x + (b.sagX || 0);
+      avgY += b.y + (b.sagY || 0);
+      const bz = Math.max(0, b.z + (b.sagZ || 0));
+      if (bz < minZ) minZ = bz;
+      if (bz + b.h > maxZ) maxZ = bz + b.h;
+      compSet.add(packGridKey(b.gx, b.gy, b.gz));
+    }
+    avgX /= compBlocks.length;
+    avgY /= compBlocks.length;
+
+    // Pivot sits near the bottom-center of the fractured section so it hinges & topples naturally!
+    const px = avgX;
+    const py = avgY;
+    const pz = minZ + 0.35;
+
+    let tLen = Math.hypot(tipX, tipY);
+    let nx = tLen > 0.08 ? tipX / tLen : Math.cos(bldg.id * 2.1);
+    let ny = tLen > 0.08 ? tipY / tLen : Math.sin(bldg.id * 2.1);
+
+    // Horizontal hinge axis perpendicular to tip direction: axis x (0,0,1) = (nx, ny, 0)
+    const axisX = -ny;
+    const axisY = nx;
+
+    const chunkBlocks = new Array(compBlocks.length);
+    for (let i = 0; i < compBlocks.length; i++) {
+      const b = compBlocks[i];
+      b.alive = false;
+      b.collapsing = false;
+      this.blockGrid.delete(packGridKey(b.gx, b.gy, b.gz));
+      this.destroyedBlocks++;
+      this.damageValue += b.value;
+
+      const bx = b.x + (b.sagX || 0);
+      const by = b.y + (b.sagY || 0);
+      const bz = Math.max(0, b.z + (b.sagZ || 0)) + b.h * 0.5;
+
+      const isInterior =
+        compSet.has(packGridKey(b.gx + 1, b.gy, b.gz)) &&
+        compSet.has(packGridKey(b.gx - 1, b.gy, b.gz)) &&
+        compSet.has(packGridKey(b.gx, b.gy + 1, b.gz)) &&
+        compSet.has(packGridKey(b.gx, b.gy - 1, b.gz)) &&
+        compSet.has(packGridKey(b.gx, b.gy, b.gz + 1)) &&
+        compSet.has(packGridKey(b.gx, b.gy, b.gz - 1));
+
+      chunkBlocks[i] = {
+        lx: bx - px,
+        ly: by - py,
+        lz: bz - pz,
+        w: b.w,
+        d: b.d,
+        h: b.h,
+        material: b.material,
+        scorch: b.scorch,
+        exterior: !isInterior,
+        alive: true,
+      };
+    }
+
+    // Billowing fracture-seam dust plume where the section breaks away!
+    const seamDust = clamp(Math.round(compBlocks.length * 0.25), 5, 16);
+    for (let i = 0; i < seamDust; i++) {
+      const b = compBlocks[Math.floor(Math.random() * compBlocks.length)];
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 1.2 + Math.random() * 2.6;
+      this.spawnDust(
+        b.x + (Math.random() - 0.5) * 0.6,
+        b.y + (Math.random() - 0.5) * 0.6,
+        minZ + Math.random() * 0.9,
+        Math.cos(ang) * spd + nx * 1.1,
+        Math.sin(ang) * spd + ny * 1.1,
+        0.55 + Math.random() * 1.25,
+        0.5 + Math.random() * 0.45,
+        1.45 + Math.random() * 0.85
+      );
+    }
+
+    const spanZ = Math.max(1, maxZ - minZ);
+    this.fallingChunks.push({
+      buildingId: bldg.id,
+      x: px,
+      y: py,
+      z: pz,
+      vx: nx * 1.2,
+      vy: ny * 1.2,
+      vz: -0.5,
+      axisX,
+      axisY,
+      tipX: nx,
+      tipY: ny,
+      angle: 0.03,
+      angVel: 0.52 + clamp(spanZ * 0.025, 0, 0.35),
+      blocks: chunkBlocks,
+      aliveCount: chunkBlocks.length,
+      age: 0,
+      dustAccum: 0,
+    });
+  }
+
+  _shatterRemainingChunk(ch) {
+    fillAxisRotationMatrix(ch.axisX, ch.axisY, ch.angle, _chunkMat);
+    const m0 = _chunkMat[0], m1 = _chunkMat[1], m2 = _chunkMat[2];
+    const m3 = _chunkMat[3], m4 = _chunkMat[4], m5 = _chunkMat[5];
+    const m6 = _chunkMat[6], m7 = _chunkMat[7], m8 = _chunkMat[8];
+    const stride = ch.aliveCount > 24 ? 2 : 1;
+    for (let i = 0; i < ch.blocks.length; i += stride) {
+      const cb = ch.blocks[i];
+      if (!cb.alive) continue;
+      cb.alive = false;
+      const wx = ch.x + m0 * cb.lx + m1 * cb.ly + m2 * cb.lz;
+      const wy = ch.y + m3 * cb.lx + m4 * cb.ly + m5 * cb.lz;
+      const wz = Math.max(0.25, ch.z + m6 * cb.lx + m7 * cb.ly + m8 * cb.lz);
+      this.spawnDebris({
+        x: wx, y: wy, z: wz,
+        w: cb.w * 0.85, d: cb.d * 0.85, h: cb.h * 0.82,
+        vx: ch.vx * 0.6 + (Math.random() - 0.5) * 3.0,
+        vy: ch.vy * 0.6 + (Math.random() - 0.5) * 3.0,
+        vz: Math.max(0.5, ch.vz * 0.3 + Math.random() * 2.0),
+        rx: (Math.random() - 0.5) * 0.6, ry: (Math.random() - 0.5) * 0.6, rz: (Math.random() - 0.5) * 0.6,
+        vrx: (Math.random() - 0.5) * 4.5, vry: (Math.random() - 0.5) * 4.5, vrz: (Math.random() - 0.5) * 4.0,
+        material: cb.material, scorch: cb.scorch, burn: 0, heavy: true, sourceBuilding: ch.buildingId,
+      });
+    }
+    ch.aliveCount = 0;
+  }
+
+  // Self-Calibrated Floor Capacity, Anti-Pillar Stability & Whole-Chunk Toppling Solver
   solveBuildingStructure(bldg) {
     if (!bldg.fractured) return;
     const alive = [];
@@ -763,142 +1019,620 @@ export class DestructionWorld {
     }
 
     const detached = [];
-    const supported = [];
+    let supported = [];
     for (let i = 0; i < alive.length; i++) {
       const b = alive[i];
       if (!cantDist.has(b.id)) detached.push(b);
       else supported.push(b);
     }
 
-    if (detached.length > 0) {
-      let dCx = 0, dCy = 0, minGz = Infinity;
-      for (let i = 0; i < detached.length; i++) {
-        const b = detached[i];
-        dCx += b.x;
-        dCy += b.y;
-        if (b.gz < minGz) minGz = b.gz;
-      }
-      dCx /= detached.length;
-      dCy /= detached.length;
-
-      let tipX = 0, tipY = 0;
-      if (supported.length > 0) {
-        let sCx = 0, sCy = 0;
-        for (let i = 0; i < supported.length; i++) {
-          sCx += supported[i].x;
-          sCy += supported[i].y;
+    // Step 2: Anti-Pillar & Load-Bearing Check on supported floors (top-down)
+    // If a weakened floor becomes a skinny pillar or fails under load, shear it cleanly and tip the WHOLE upper mass!
+    if (supported.length >= 3) {
+      const remByFloor = new Map();
+      let remMaxGz = 0;
+      let remMinX = Infinity, remMaxX = -Infinity, remMinY = Infinity, remMaxY = -Infinity;
+      for (let i = 0; i < supported.length; i++) {
+        const b = supported[i];
+        if (b.gz > remMaxGz) remMaxGz = b.gz;
+        if (b.gx < remMinX) remMinX = b.gx;
+        if (b.gx > remMaxX) remMaxX = b.gx;
+        if (b.gy < remMinY) remMinY = b.gy;
+        if (b.gy > remMaxY) remMaxY = b.gy;
+        let arr = remByFloor.get(b.gz);
+        if (!arr) {
+          arr = [];
+          remByFloor.set(b.gz, arr);
         }
-        sCx /= supported.length;
-        sCy /= supported.length;
-        tipX = dCx - sCx;
-        tipY = dCy - sCy;
-        const len = Math.hypot(tipX, tipY);
-        if (len > 0.14) {
-          tipX /= len;
-          tipY /= len;
-        } else {
-          tipX = (Math.random() - 0.5) * 0.18;
-          tipY = (Math.random() - 0.5) * 0.18;
-        }
+        arr.push(b);
       }
 
-      if (this.audio && detached.length >= 2) {
-        this.audio.playCollapse(clamp(detached.length / 26, 0.4, 1.5));
-      }
+      let aboveMass = 0;
+      let aboveMx = 0;
+      let aboveMy = 0;
+      let aboveBlockCount = 0;
+      let lowestFailGz = -1;
+      let failFloorCentroid = null;
 
-      const imp = bldg.lastImpact || { x: dCx, y: dCy, z: minGz * 0.94 };
-      for (let i = 0; i < detached.length; i++) {
-        const b = detached[i];
-        const floorDelta = Math.max(0, b.gz - minGz);
-        const distImp = Math.hypot(b.x - imp.x, b.y - imp.y, b.z - imp.z);
-        b.collapsing = true;
-        b.collapseTimer = 0.04 + Math.min(1.6, distImp * 0.075 + floorDelta * 0.09) + Math.random() * 0.03;
-        b.collapseTipX = tipX;
-        b.collapseTipY = tipY;
-        b.sagVz = -1.1;
-        b.hp = Math.min(b.hp, b.maxHp * 0.65);
-      }
-    }
+      for (let gz = remMaxGz; gz >= 0; gz--) {
+        const floorBlocks = remByFloor.get(gz);
+        if (!floorBlocks || floorBlocks.length === 0) continue;
 
-    // Step 2: Self-Calibrated Floor Load-Bearing Check
-    if (supported.length < 3) return;
-    const remByFloor = new Map();
-    let remMaxGz = 0;
-    for (let i = 0; i < supported.length; i++) {
-      const b = supported[i];
-      if (b.gz > remMaxGz) remMaxGz = b.gz;
-      let arr = remByFloor.get(b.gz);
-      if (!arr) {
-        arr = [];
-        remByFloor.set(b.gz, arr);
-      }
-      arr.push(b);
-    }
+        const aboveFloors = remMaxGz - gz;
+        if (aboveBlockCount >= 3 && aboveFloors >= 1) {
+          const initCount = (bldg.initialFloorCounts && bldg.initialFloorCounts.get(gz)) || floorBlocks.length;
+          const initStrength = (bldg.initialFloorStrength && bldg.initialFloorStrength.get(gz)) || 1;
+          const initAbove = (bldg.initialAboveMass && bldg.initialAboveMass.get(gz)) || aboveMass;
 
-    let aboveMass = 0;
-    let aboveMx = 0;
-    let aboveMy = 0;
-    let aboveBlockCount = 0;
-
-    for (let gz = remMaxGz; gz >= 0; gz--) {
-      const floorBlocks = remByFloor.get(gz);
-      if (!floorBlocks || floorBlocks.length === 0) continue;
-
-      if (aboveBlockCount >= 4) {
-        const initCount = (bldg.initialFloorCounts && bldg.initialFloorCounts.get(gz)) || floorBlocks.length;
-        const initStrength = (bldg.initialFloorStrength && bldg.initialFloorStrength.get(gz)) || 1;
-        const initAbove = (bldg.initialAboveMass && bldg.initialAboveMass.get(gz)) || aboveMass;
-
-        let curStrength = 0;
-        let fx = 0, fy = 0;
-        let groundedCols = 0;
-        for (let i = 0; i < floorBlocks.length; i++) {
-          const b = floorBlocks[i];
-          const healthFactor = 0.3 + 0.7 * clamp(b.hp / b.maxHp, 0, 1);
-          curStrength += b.loadCap * healthFactor;
-          fx += b.x;
-          fy += b.y;
-          if (cantDist.get(b.id) === 0) groundedCols++;
-        }
-        fx /= floorBlocks.length;
-        fy /= floorBlocks.length;
-
-        const intactRatio = floorBlocks.length / Math.max(1, initCount);
-        const strengthRatio = curStrength / Math.max(1, initStrength);
-
-        const engineeredCap = Math.max(initStrength, initAbove * 2.25);
-        const effectiveCap = engineeredCap * strengthRatio;
-
-        const upperCx = aboveMx / aboveMass;
-        const upperCy = aboveMy / aboveMass;
-        const overhang = Math.hypot(upperCx - fx, upperCy - fy);
-
-        const floorActuallyDamaged = intactRatio < 0.86 || strengthRatio < 0.72;
-        const overloaded = floorActuallyDamaged && aboveMass > effectiveCap;
-        const severelyUndermined = initCount >= 4 && intactRatio < 0.38 && aboveBlockCount >= initCount * 1.4;
-        const cantileversTooFar = floorActuallyDamaged && overhang > 1.02 && aboveBlockCount >= 6;
-        const zeroColumns = groundedCols === 0;
-
-        if (overloaded || severelyUndermined || cantileversTooFar || zeroColumns) {
-          const imp = bldg.lastImpact || { x: fx, y: fy, z: gz * 0.94 };
+          let curStrength = 0;
+          let fx = 0, fy = 0;
+          let groundedCols = 0;
+          let minGx = Infinity, maxGx = -Infinity, minGy = Infinity, maxGy = -Infinity;
           for (let i = 0; i < floorBlocks.length; i++) {
             const b = floorBlocks[i];
-            if (b.buckling <= 0) {
-              const dImp = Math.hypot(b.x - imp.x, b.y - imp.y);
-              b.buckling = 0.14 + Math.min(0.32, dImp * 0.06) + Math.random() * 0.08;
-              b.hp = Math.min(b.hp, b.maxHp * 0.32);
-            }
+            const healthFactor = 0.3 + 0.7 * clamp(b.hp / b.maxHp, 0, 1);
+            curStrength += b.loadCap * healthFactor;
+            fx += b.x;
+            fy += b.y;
+            if (cantDist.get(b.id) === 0) groundedCols++;
+            if (b.gx < minGx) minGx = b.gx;
+            if (b.gx > maxGx) maxGx = b.gx;
+            if (b.gy < minGy) minGy = b.gy;
+            if (b.gy > maxGy) maxGy = b.gy;
           }
-          if (this.audio) this.audio.playCreak();
+          fx /= floorBlocks.length;
+          fy /= floorBlocks.length;
+          const spanX = maxGx - minGx + 1;
+          const spanY = maxGy - minGy + 1;
+
+          const intactRatio = floorBlocks.length / Math.max(1, initCount);
+          const strengthRatio = curStrength / Math.max(1, initStrength);
+          const engineeredCap = Math.max(initStrength, initAbove * 2.25);
+          const effectiveCap = engineeredCap * strengthRatio;
+
+          const upperCx = aboveMx / aboveMass;
+          const upperCy = aboveMy / aboveMass;
+          const overhang = Math.hypot(upperCx - fx, upperCy - fy);
+
+          const floorActuallyDamaged = intactRatio < 0.86 || strengthRatio < 0.72;
+          const overloaded = floorActuallyDamaged && aboveMass > effectiveCap;
+          const severelyUndermined = initCount >= 4 && intactRatio < 0.44 && aboveBlockCount >= Math.max(3, initCount * 0.7);
+          const skinnyPillar = initCount >= 4 && aboveFloors >= 2 && (floorBlocks.length <= 2 || ((spanX <= 1 || spanY <= 1) && intactRatio < 0.56));
+          const cantileversTooFar = floorActuallyDamaged && overhang > 0.92 && aboveBlockCount >= 5;
+          const zeroColumns = groundedCols === 0;
+
+          if (overloaded || severelyUndermined || skinnyPillar || cantileversTooFar || zeroColumns) {
+            lowestFailGz = gz;
+            failFloorCentroid = { x: fx, y: fy };
+          }
+        }
+
+        for (let i = 0; i < floorBlocks.length; i++) {
+          const b = floorBlocks[i];
+          aboveMass += b.mass;
+          aboveMx += b.x * b.mass;
+          aboveMy += b.y * b.mass;
+          aboveBlockCount++;
         }
       }
 
-      for (let i = 0; i < floorBlocks.length; i++) {
-        const b = floorBlocks[i];
-        aboveMass += b.mass;
-        aboveMx += b.x * b.mass;
-        aboveMy += b.y * b.mass;
-        aboveBlockCount++;
+      // Also catch an entire surviving building reduced to a lonely tall 1-wide pillar!
+      const baseInit = (bldg.initialFloorCounts && bldg.initialFloorCounts.get(0)) || 0;
+      const wholeSpanX = remMaxX - remMinX + 1;
+      const wholeSpanY = remMaxY - remMinY + 1;
+      if (lowestFailGz === -1 && baseInit >= 4 && remMaxGz >= 3 && (wholeSpanX <= 1 && wholeSpanY <= 1 || (Math.min(wholeSpanX, wholeSpanY) <= 1 && supported.length <= remMaxGz * 1.8))) {
+        lowestFailGz = 0;
+        failFloorCentroid = { x: bldg.bounds.cx, y: bldg.bounds.cy };
+      }
+
+      if (lowestFailGz >= 0) {
+        const stillStanding = [];
+        const shearBlocks = [];
+        for (let i = 0; i < supported.length; i++) {
+          const b = supported[i];
+          if (b.gz > lowestFailGz) {
+            detached.push(b);
+          } else if (b.gz === lowestFailGz) {
+            shearBlocks.push(b);
+          } else {
+            stillStanding.push(b);
+          }
+        }
+        supported = stillStanding;
+
+        // Crush the failing shear plane into dusty rubble so the whole upper section tips smoothly off it!
+        const imp = bldg.lastImpact || failFloorCentroid || { x: bldg.bounds.cx, y: bldg.bounds.cy };
+        for (let i = 0; i < shearBlocks.length; i++) {
+          const sb = shearBlocks[i];
+          const dx = sb.x - imp.x;
+          const dy = sb.y - imp.y;
+          const d = Math.hypot(dx, dy) || 1;
+          this.destroyBlock(sb, (dx / d) * 2.4 + (Math.random() - 0.5) * 1.4, (dy / d) * 2.4 + (Math.random() - 0.5) * 1.4, 0.3, false, true);
+        }
+        if (this.audio) this.audio.playCreak();
+      }
+    }
+
+    if (detached.length === 0) return;
+
+    // Step 3: Group detached blocks into 3D 6-neighbor connected components so each section falls as a cohesive WHOLE!
+    const detMap = new Map();
+    for (let i = 0; i < detached.length; i++) {
+      const b = detached[i];
+      detMap.set(packGridKey(b.gx, b.gy, b.gz), b);
+    }
+
+    const dirs6 = [
+      [1, 0, 0], [-1, 0, 0],
+      [0, 1, 0], [0, -1, 0],
+      [0, 0, 1], [0, 0, -1],
+    ];
+    const visited = new Set();
+    const components = [];
+
+    for (let i = 0; i < detached.length; i++) {
+      const start = detached[i];
+      if (visited.has(start.id)) continue;
+      const comp = [start];
+      visited.add(start.id);
+      let head = 0;
+      while (head < comp.length) {
+        const cur = comp[head++];
+        for (let k = 0; k < 6; k++) {
+          const nb = detMap.get(packGridKey(cur.gx + dirs6[k][0], cur.gy + dirs6[k][1], cur.gz + dirs6[k][2]));
+          if (nb && !visited.has(nb.id)) {
+            visited.add(nb.id);
+            comp.push(nb);
+          }
+        }
+      }
+      components.push(comp);
+    }
+
+    // Compute remaining support centroid for realistic overhang lean direction
+    let sCx = 0, sCy = 0;
+    const hasSupport = supported.length > 0;
+    if (hasSupport) {
+      for (let i = 0; i < supported.length; i++) {
+        sCx += supported[i].x;
+        sCy += supported[i].y;
+      }
+      sCx /= supported.length;
+      sCy /= supported.length;
+    }
+
+    if (this.audio && detached.length >= 2) {
+      this.audio.playCollapse(clamp(detached.length / 26, 0.45, 1.5));
+    }
+
+    const imp = bldg.lastImpact || { x: bldg.bounds.cx, y: bldg.bounds.cy, z: 0 };
+
+    for (let ci = 0; ci < components.length; ci++) {
+      const comp = components[ci];
+      let cCx = 0, cCy = 0;
+      for (let i = 0; i < comp.length; i++) {
+        cCx += comp[i].x;
+        cCy += comp[i].y;
+      }
+      cCx /= comp.length;
+      cCy /= comp.length;
+
+      let tipX, tipY;
+      if (hasSupport) {
+        // Lean away from remaining intact support (toward the unsupported blown-out void!)
+        tipX = cCx - sCx;
+        tipY = cCy - sCy;
+        if (Math.hypot(tipX, tipY) < 0.16) {
+          tipX = cCx - imp.x;
+          tipY = cCy - imp.y;
+        }
+      } else {
+        // Whole building broke free -> topple away from blast or along building sway!
+        tipX = cCx - imp.x + bldg.swayVelX * 0.5;
+        tipY = cCy - imp.y + bldg.swayVelY * 0.5;
+      }
+
+      const tLen = Math.hypot(tipX, tipY);
+      if (tLen > 0.1) {
+        tipX /= tLen;
+        tipY /= tLen;
+      } else {
+        const ang = (bldg.id * 1.7 + ci * 2.3) % (Math.PI * 2);
+        tipX = Math.cos(ang);
+        tipY = Math.sin(ang);
+      }
+
+      if (comp.length >= 3) {
+        this._spawnFallingChunk(bldg, comp, tipX, tipY);
+      } else {
+        for (let i = 0; i < comp.length; i++) {
+          this.destroyBlock(
+            comp[i],
+            tipX * 2.2 + (Math.random() - 0.5) * 1.5,
+            tipY * 2.2 + (Math.random() - 0.5) * 1.5,
+            -0.6,
+            false,
+            true
+          );
+        }
+      }
+    }
+  }
+
+  _updateFallingChunks(dt) {
+    for (let i = this.fallingChunks.length - 1; i >= 0; i--) {
+      const ch = this.fallingChunks[i];
+      ch.age += dt;
+
+      // Gravity accelerates both vertical drop and realistic toppling torque
+      ch.vz -= GRAVITY * 0.78 * dt;
+      ch.angVel += (2.5 + 3.9 * Math.sin(Math.max(0.16, ch.angle))) * dt;
+      ch.angle = Math.min(Math.PI * 0.56, ch.angle + ch.angVel * dt);
+      ch.vx += ch.tipX * (1.2 + 2.5 * Math.sin(ch.angle)) * dt;
+      ch.vy += ch.tipY * (1.2 + 2.5 * Math.sin(ch.angle)) * dt;
+
+      ch.x += ch.vx * dt;
+      ch.y += ch.vy * dt;
+      ch.z += ch.vz * dt;
+
+      // Prevent pivot from sinking below street level while upper tower is still swinging down,
+      // then let it crush smoothly down once the slab slams nearly flat onto the street!
+      const pivotOnIsland = Math.abs(ch.x) <= WORLD_HALF + 1.2 && Math.abs(ch.y) <= WORLD_HALF + 1.2;
+      if (pivotOnIsland && ch.z < 0.28) {
+        if (ch.angle >= Math.PI * 0.44) {
+          ch.z -= 2.4 * dt;
+        } else {
+          ch.z = 0.28;
+          if (ch.vz < 0) ch.vz *= -0.1;
+        }
+        ch.vx *= Math.exp(-3.2 * dt);
+        ch.vy *= Math.exp(-3.2 * dt);
+      }
+
+      fillAxisRotationMatrix(ch.axisX, ch.axisY, ch.angle, _chunkMat);
+      const m0 = _chunkMat[0], m1 = _chunkMat[1], m2 = _chunkMat[2];
+      const m3 = _chunkMat[3], m4 = _chunkMat[4], m5 = _chunkMat[5];
+      const m6 = _chunkMat[6], m7 = _chunkMat[7], m8 = _chunkMat[8];
+
+      let groundImpacts = 0;
+      const blocks = ch.blocks;
+      const spawnStride = ch.aliveCount > 45 ? 2 : 1;
+
+      for (let k = 0; k < blocks.length; k++) {
+        const cb = blocks[k];
+        if (!cb.alive) continue;
+
+        const rx = m0 * cb.lx + m1 * cb.ly + m2 * cb.lz;
+        const ry = m3 * cb.lx + m4 * cb.ly + m5 * cb.lz;
+        const rz = m6 * cb.lx + m7 * cb.ly + m8 * cb.lz;
+        const wx = ch.x + rx;
+        const wy = ch.y + ry;
+        const wz = ch.z + rz;
+
+        const onIsland = Math.abs(wx) <= WORLD_HALF + 1.2 && Math.abs(wy) <= WORLD_HALF + 1.2;
+
+        // Block linear velocity = v + omega x r (omega = (axisX, axisY, 0) * angVel)
+        const bvx = ch.vx + ch.axisY * ch.angVel * rz;
+        const bvy = ch.vy - ch.axisX * ch.angVel * rz;
+        const bvz = ch.vz + (ch.axisX * ry - ch.axisY * rx) * ch.angVel;
+
+        // 1. Ground slam -> shatter right along the impact edge + huge rolling street dust!
+        if (onIsland && wz <= cb.h * 0.48) {
+          cb.alive = false;
+          ch.aliveCount--;
+          groundImpacts++;
+
+          if (cb.exterior || k % spawnStride === 0) {
+            this.spawnDebris({
+              x: wx,
+              y: wy,
+              z: Math.max(0.22, wz),
+              w: cb.w * 0.84,
+              d: cb.d * 0.84,
+              h: cb.h * 0.8,
+              vx: bvx * 0.42 + (Math.random() - 0.5) * 3.4,
+              vy: bvy * 0.42 + (Math.random() - 0.5) * 3.4,
+              vz: Math.max(1.2, Math.abs(bvz) * 0.24 + Math.random() * 1.4),
+              rx: (Math.random() - 0.5) * 0.5,
+              ry: (Math.random() - 0.5) * 0.5,
+              rz: (Math.random() - 0.5) * 0.5,
+              vrx: (Math.random() - 0.5) * 5.0,
+              vry: (Math.random() - 0.5) * 5.0,
+              vrz: (Math.random() - 0.5) * 4.0,
+              material: cb.material,
+              scorch: cb.scorch,
+              burn: 0,
+              heavy: true,
+              sourceBuilding: ch.buildingId,
+            });
+          }
+
+          if (groundImpacts <= 5 || Math.random() < 0.35) {
+            const side = Math.random() < 0.5 ? 1 : -1;
+            this.spawnDust(
+              wx + (Math.random() - 0.5) * 0.4,
+              wy + (Math.random() - 0.5) * 0.4,
+              0.24,
+              ch.tipX * (1.8 + Math.random() * 2.5) + (-ch.tipY * side) * (1.2 + Math.random() * 2.0),
+              ch.tipY * (1.8 + Math.random() * 2.5) + (ch.tipX * side) * (1.2 + Math.random() * 2.0),
+              0.7 + Math.random() * 1.4,
+              0.56 + Math.random() * 0.52,
+              1.65 + Math.random() * 0.95
+            );
+          }
+          continue;
+        }
+
+        // 2. Domino collision with OTHER standing buildings!
+        if (cb.exterior && wz > 0.48 && ch.age > 0.1) {
+          const hit = this.hitTestPoint(wx, wy, wz, true);
+          if (hit && typeof hit === 'object' && hit.alive && hit.buildingId !== ch.buildingId) {
+            hit.hp -= 155;
+            hit.scorch = clamp(hit.scorch + 0.18, 0, 1);
+            const tb = this.city.buildings.get(hit.buildingId);
+            if (tb) {
+              tb.swayVelX += ch.tipX * 0.9;
+              tb.swayVelY += ch.tipY * 0.9;
+              tb.lastImpact = { x: wx, y: wy, z: wz };
+              tb.dirty = true;
+            }
+            if (hit.hp <= 0) {
+              this.destroyBlock(hit, bvx * 0.55, bvy * 0.55, 0.8, false, true);
+            }
+            cb.alive = false;
+            ch.aliveCount--;
+            ch.angVel *= 0.96;
+            this.spawnDebris({
+              x: wx, y: wy, z: wz,
+              w: cb.w * 0.82, d: cb.d * 0.82, h: cb.h * 0.8,
+              vx: bvx * 0.35 + (Math.random() - 0.5) * 2.5,
+              vy: bvy * 0.35 + (Math.random() - 0.5) * 2.5,
+              vz: 1.4 + Math.random() * 1.5,
+              rx: 0, ry: 0, rz: 0,
+              vrx: (Math.random() - 0.5) * 5, vry: (Math.random() - 0.5) * 5, vrz: (Math.random() - 0.5) * 4,
+              material: cb.material, scorch: cb.scorch, burn: 0, heavy: true, sourceBuilding: ch.buildingId,
+            });
+            this.spawnDust(
+              wx, wy, wz,
+              (Math.random() - 0.5) * 2.4, (Math.random() - 0.5) * 2.4, 0.9 + Math.random() * 1.0,
+              0.52 + Math.random() * 0.36, 1.3
+            );
+          }
+        }
+      }
+
+      if (groundImpacts > 0) {
+        if (this.audio && Math.random() < 0.45) {
+          this.audio.playCollapse(clamp(groundImpacts / 10, 0.4, 1.2));
+        }
+      }
+
+      // Billowing dust veil trailing behind the falling skyscraper!
+      ch.dustAccum += dt;
+      if (ch.aliveCount > 0 && ch.dustAccum >= 0.065) {
+        ch.dustAccum = 0;
+        for (let tries = 0; tries < 4; tries++) {
+          const cb = blocks[Math.floor(Math.random() * blocks.length)];
+          if (!cb.alive || !cb.exterior) continue;
+          const wx = ch.x + m0 * cb.lx + m1 * cb.ly + m2 * cb.lz;
+          const wy = ch.y + m3 * cb.lx + m4 * cb.ly + m5 * cb.lz;
+          const wz = ch.z + m6 * cb.lx + m7 * cb.ly + m8 * cb.lz;
+          this.spawnDust(
+            wx, wy, wz,
+            (Math.random() - 0.5) * 1.6 - ch.tipX * 0.6,
+            (Math.random() - 0.5) * 1.6 - ch.tipY * 0.6,
+            0.5 + Math.random() * 0.9,
+            0.46 + Math.random() * 0.38,
+            1.25 + Math.random() * 0.65
+          );
+          break;
+        }
+      }
+
+      if (ch.aliveCount <= 0 || ch.age > 8.5 || ch.z < -20) {
+        this.fallingChunks.splice(i, 1);
+      }
+    }
+  }
+
+  _resolveBrokenPartCollisions() {
+    const debris = this.debris;
+    const rubble = this.rubble;
+    const cellSize = 1.3;
+    const invCell = 1 / cellSize;
+
+    // 1. Populate spatial hash for active debris
+    this._clearSpatialGrid(this._debrisGrid);
+    for (let i = 0; i < debris.length; i++) {
+      const d = debris[i];
+      this._insertSpatial2D(this._debrisGrid, Math.floor(d.x * invCell), Math.floor(d.y * invCell), i);
+    }
+
+    // 2. Debris <-> Debris 3D collision & bounce
+    for (let i = 0; i < debris.length; i++) {
+      const a = debris[i];
+      const cx = Math.floor(a.x * invCell);
+      const cy = Math.floor(a.y * invCell);
+
+      for (let ox = -1; ox <= 1; ox++) {
+        for (let oy = -1; oy <= 1; oy++) {
+          const bucket = this._debrisGrid.get(packCell2D(cx + ox, cy + oy));
+          if (!bucket) continue;
+
+          for (let bi = 0; bi < bucket.length; bi++) {
+            const j = bucket[bi];
+            if (j <= i) continue;
+            const b = debris[j];
+
+            const dx = b.x - a.x;
+            const dy = b.y - a.y;
+            const dz = b.z - a.z;
+            const minDist = a.rad + b.rad;
+            const distSq = dx * dx + dy * dy + dz * dz;
+            if (distSq >= minDist * minDist || distSq < 1e-6) continue;
+
+            const dist = Math.sqrt(distSq);
+            const nx = dx / dist;
+            const ny = dy / dist;
+            const nz = dz / dist;
+            const overlap = minDist - dist;
+
+            const invMa = 1 / a.mass;
+            const invMb = 1 / b.mass;
+            const invSum = invMa + invMb;
+
+            // Separate overlapping chunks cleanly
+            const sepA = overlap * (invMa / invSum);
+            const sepB = overlap * (invMb / invSum);
+            a.x -= nx * sepA;
+            a.y -= ny * sepA;
+            a.z = Math.max(a.h * 0.32, a.z - nz * sepA);
+            b.x += nx * sepB;
+            b.y += ny * sepB;
+            b.z = Math.max(b.h * 0.32, b.z + nz * sepB);
+
+            // Relative velocity along contact normal
+            const rvx = b.vx - a.vx;
+            const rvy = b.vy - a.vy;
+            const rvz = b.vz - a.vz;
+            const vn = rvx * nx + rvy * ny + rvz * nz;
+
+            if (vn < 0) {
+              const restitution = 0.36;
+              const jImp = (-(1 + restitution) * vn) / invSum;
+              const jx = nx * jImp;
+              const jy = ny * jImp;
+              const jz = nz * jImp;
+
+              a.vx -= jx * invMa;
+              a.vy -= jy * invMa;
+              a.vz -= jz * invMa;
+              b.vx += jx * invMb;
+              b.vy += jy * invMb;
+              b.vz += jz * invMb;
+
+              // Tangential friction + spin transfer for natural tumbling clatter
+              const tx = rvx - vn * nx;
+              const ty = rvy - vn * ny;
+              const tz = rvz - vn * nz;
+              const fric = 0.16 / invSum;
+              a.vx += tx * fric * invMa;
+              a.vy += ty * fric * invMa;
+              a.vz += tz * fric * invMa;
+              b.vx -= tx * fric * invMb;
+              b.vy -= ty * fric * invMb;
+              b.vz -= tz * fric * invMb;
+
+              const spinKick = clamp(-vn * 0.42, 0, 3.2);
+              a.vrx += (ny * tz - nz * ty) * 0.25 + (Math.random() - 0.5) * spinKick;
+              a.vry += (nz * tx - nx * tz) * 0.25 + (Math.random() - 0.5) * spinKick;
+              b.vrx -= (ny * tz - nz * ty) * 0.25 + (Math.random() - 0.5) * spinKick;
+              b.vry -= (nz * tx - nx * tz) * 0.25 + (Math.random() - 0.5) * spinKick;
+
+              if (-vn > 4.4 && Math.random() < 0.35) {
+                this.spawnDust(
+                  (a.x + b.x) * 0.5,
+                  (a.y + b.y) * 0.5,
+                  (a.z + b.z) * 0.5,
+                  (a.vx + b.vx) * 0.18 + (Math.random() - 0.5) * 1.4,
+                  (a.vy + b.vy) * 0.18 + (Math.random() - 0.5) * 1.4,
+                  0.6 + Math.random() * 0.8,
+                  0.34 + Math.random() * 0.24,
+                  0.95
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 3. Populate spatial hash for settled rubble -> Debris <-> Rubble collision & 3D stacking!
+    if (rubble.length === 0) return;
+    this._clearSpatialGrid(this._rubbleGrid);
+    for (let i = 0; i < rubble.length; i++) {
+      const r = rubble[i];
+      if (r.scale < 0.35) continue;
+      this._insertSpatial2D(this._rubbleGrid, Math.floor(r.x * invCell), Math.floor(r.y * invCell), i);
+    }
+
+    for (let i = debris.length - 1; i >= 0; i--) {
+      const d = debris[i];
+      if (d.z > 2.8) continue;
+      const cx = Math.floor(d.x * invCell);
+      const cy = Math.floor(d.y * invCell);
+      let settled = false;
+
+      for (let ox = -1; ox <= 1 && !settled; ox++) {
+        for (let oy = -1; oy <= 1 && !settled; oy++) {
+          const bucket = this._rubbleGrid.get(packCell2D(cx + ox, cy + oy));
+          if (!bucket) continue;
+
+          for (let bi = 0; bi < bucket.length; bi++) {
+            const r = rubble[bucket[bi]];
+            const dx = d.x - r.x;
+            const dy = d.y - r.y;
+            const rSum = d.rad + r.rad * r.scale;
+            const xySq = dx * dx + dy * dy;
+            if (xySq >= rSum * rSum) continue;
+
+            const rTop = r.z + r.h * r.scale;
+            const dBot = d.z - d.h * 0.38;
+            if (dBot > rTop || d.z + d.h * 0.35 < r.z) continue;
+
+            // Top impact onto rubble pile
+            if (d.vz <= 0 && d.z >= rTop - 0.15) {
+              const impactVel = Math.abs(d.vz);
+              const xyDist = Math.sqrt(xySq) || 0.01;
+              if (impactVel > 3.0 && d.bounces < 2) {
+                d.z = rTop + d.h * 0.38;
+                d.vz = impactVel * 0.28;
+                // Deflect slightly off-center so piles scatter naturally
+                d.vx = d.vx * 0.58 + (dx / xyDist) * 1.4;
+                d.vy = d.vy * 0.58 + (dy / xyDist) * 1.4;
+                d.vrx *= 0.6;
+                d.vry *= 0.6;
+                d.bounces++;
+                if (r.z < 0.05) {
+                  r.x -= (dx / xyDist) * 0.07;
+                  r.y -= (dy / xyDist) * 0.07;
+                }
+                if (Math.random() < 0.45) {
+                  this.spawnDust(
+                    d.x, d.y, rTop + 0.1,
+                    (dx / xyDist) * 1.5 + (Math.random() - 0.5) * 1.2,
+                    (dy / xyDist) * 1.5 + (Math.random() - 0.5) * 1.2,
+                    0.55 + Math.random() * 0.7,
+                    0.38 + Math.random() * 0.26,
+                    1.05
+                  );
+                }
+              } else {
+                this._pushRubble(d, Math.min(2.2, rTop * 0.92));
+                debris.splice(i, 1);
+                settled = true;
+                break;
+              }
+            } else {
+              // Side collision against rubble chunk -> push out & deflect
+              const xyDist = Math.sqrt(xySq) || 0.01;
+              const nx = dx / xyDist;
+              const ny = dy / xyDist;
+              const push = rSum - xyDist;
+              d.x += nx * push * 0.85;
+              d.y += ny * push * 0.85;
+              const vn = d.vx * nx + d.vy * ny;
+              if (vn < 0) {
+                d.vx -= 1.35 * vn * nx;
+                d.vy -= 1.35 * vn * ny;
+                if (r.z < 0.05) {
+                  r.x -= nx * Math.min(0.14, -vn * 0.02);
+                  r.y -= ny * Math.min(0.14, -vn * 0.02);
+                }
+              }
+            }
+          }
+        }
       }
     }
   }
@@ -936,21 +1670,6 @@ export class DestructionWorld {
           b.sagX += b.collapseTipX * leanRate * dt;
           b.sagY += b.collapseTipY * leanRate * dt;
           b.collapseTimer -= dt;
-
-          if (b.collapseTimer < 0.14 && Math.random() < dt * 10) {
-            this.spawnParticle({
-              kind: 'dust',
-              x: b.x + b.sagX + (Math.random() - 0.5) * 0.7,
-              y: b.y + b.sagY + (Math.random() - 0.5) * 0.7,
-              z: Math.max(0.15, b.z + b.sagZ),
-              vx: (Math.random() - 0.5) * 1.8,
-              vy: (Math.random() - 0.5) * 1.8,
-              vz: 0.4 + Math.random() * 0.9,
-              size: 0.34 + Math.random() * 0.3,
-              life: 0.65,
-              maxLife: 0.65,
-            });
-          }
 
           if (b.collapseTimer <= 0 || b.z + b.sagZ <= 0.08) {
             const topplePush = clamp(b.gz * 0.28, 0.3, 3.6);
@@ -1010,11 +1729,18 @@ export class DestructionWorld {
       }
     }
 
-    // 2. Update 3D tumbling debris & domino collisions
+    // 1b. Update whole cohesive falling building sections
+    if (this.fallingChunks.length > 0) {
+      this._updateFallingChunks(dt);
+    }
+
+    // 2. Integrate 3D tumbling debris & standing-building wall collisions
     for (let i = this.debris.length - 1; i >= 0; i--) {
       const d = this.debris[i];
       d.age += dt;
       d.vz -= GRAVITY * dt;
+      const prevX = d.x;
+      const prevY = d.y;
       d.x += d.vx * dt;
       d.y += d.vy * dt;
       d.z += d.vz * dt;
@@ -1023,22 +1749,36 @@ export class DestructionWorld {
       d.rz += d.vrz * dt;
 
       const speedSq = d.vx * d.vx + d.vy * d.vy + d.vz * d.vz;
-      if (d.heavy && speedSq > 22 && d.z > 0.25) {
-        const hit = this.hitTestPoint(d.x, d.y, d.z, true);
-        if (hit && typeof hit === 'object' && hit.alive && !hit.collapsing && (hit.buildingId !== d.sourceBuilding || d.age > 0.25)) {
-          const impactDmg = Math.sqrt(speedSq) * 4.5;
-          hit.hp -= impactDmg;
-          hit.scorch = clamp(hit.scorch + 0.14, 0, 1);
-          d.vx *= 0.45;
-          d.vy *= 0.45;
-          d.vz *= -0.22;
-          d.heavy = false;
-          if (hit.hp <= 0) {
-            this.destroyBlock(hit, d.vx * 0.85, d.vy * 0.85, 0.9, false);
-            const tb = this.city.buildings.get(hit.buildingId);
-            if (tb) {
-              tb.lastImpact = { x: d.x, y: d.y, z: d.z };
-              tb.dirty = true;
+      if (speedSq > 4.0 && d.z > 0.28) {
+        const shouldDamage = d.heavy && speedSq > 22;
+        const hit = this.hitTestPoint(d.x, d.y, d.z, shouldDamage);
+        if (hit) {
+          const hitBldgId = typeof hit === 'object' ? (hit.buildingId ?? hit.id) : -1;
+          if (hitBldgId !== d.sourceBuilding || d.age > 0.24) {
+            if (shouldDamage && typeof hit === 'object' && hit.alive && !hit.collapsing) {
+              const impactDmg = Math.sqrt(speedSq) * 4.5;
+              hit.hp -= impactDmg;
+              hit.scorch = clamp(hit.scorch + 0.14, 0, 1);
+              d.heavy = false;
+              if (hit.hp <= 0) {
+                this.destroyBlock(hit, d.vx * 0.85, d.vy * 0.85, 0.9, false);
+                const tb = this.city.buildings.get(hit.buildingId);
+                if (tb) {
+                  tb.lastImpact = { x: d.x, y: d.y, z: d.z };
+                  tb.dirty = true;
+                }
+              }
+            }
+            // Bounce cleanly off standing facade instead of passing through
+            d.x = prevX;
+            d.y = prevY;
+            d.vx *= -0.42;
+            d.vy *= -0.42;
+            d.vz *= 0.45;
+            d.vrx += (Math.random() - 0.5) * 3.0;
+            d.vry += (Math.random() - 0.5) * 3.0;
+            if (speedSq > 20 && Math.random() < 0.4) {
+              this.spawnDust(d.x, d.y, d.z, d.vx * 0.3, d.vy * 0.3, 0.7, 0.36, 0.9);
             }
           }
         }
@@ -1049,24 +1789,39 @@ export class DestructionWorld {
       if (onIsland && d.z <= floorZ) {
         d.z = floorZ;
         const impactVel = Math.abs(d.vz);
-        if (impactVel > 3.5 && d.bounces < 1) {
-          d.vz = impactVel * 0.26;
-          d.vx *= 0.56;
-          d.vy *= 0.56;
-          d.vrx *= 0.55;
-          d.vry *= 0.55;
-          d.vrz *= 0.55;
+        if (impactVel > 3.2 && d.bounces < 2) {
+          d.vz = impactVel * 0.28;
+          d.vx *= 0.58;
+          d.vy *= 0.58;
+          d.vrx *= 0.58;
+          d.vry *= 0.58;
+          d.vrz *= 0.58;
           d.bounces++;
+          if (impactVel > 4.8 && Math.random() < 0.42) {
+            this.spawnDust(
+              d.x, d.y, 0.18,
+              d.vx * 0.35 + (Math.random() - 0.5) * 1.8,
+              d.vy * 0.35 + (Math.random() - 0.5) * 1.8,
+              0.45 + Math.random() * 0.7,
+              0.38 + Math.random() * 0.3,
+              1.1
+            );
+          }
         } else {
-          this._pushRubble(d);
+          this._pushRubble(d, 0);
           this.debris.splice(i, 1);
           continue;
         }
       }
 
-      if (d.age > 7 || d.z < -18 || Math.abs(d.x) > WORLD_HALF + 18 || Math.abs(d.y) > WORLD_HALF + 18) {
+      if (d.age > 7.5 || d.z < -18 || Math.abs(d.x) > WORLD_HALF + 18 || Math.abs(d.y) > WORLD_HALF + 18) {
         this.debris.splice(i, 1);
       }
+    }
+
+    // 2b. Fast O(N) spatial-hashed collisions between broken parts (Debris <-> Debris & Debris <-> Rubble piles!)
+    if (this.debris.length > 0) {
+      this._resolveBrokenPartCollisions();
     }
 
     // 3. Shrink & fade settled broken rubble tiles
@@ -1143,7 +1898,7 @@ export class DestructionWorld {
       }
     }
 
-    // 6. Particles expand gently then shrink & fade
+    // 6. Particles (billowing dust expands outward gently then shrinks & fades cleanly!)
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       p.life -= dt;
@@ -1157,17 +1912,18 @@ export class DestructionWorld {
         p.y += p.vy * dt;
         p.z = Math.max(0.05, p.z + p.vz * dt);
       } else {
-        p.vx *= Math.exp(-1.8 * dt);
-        p.vy *= Math.exp(-1.8 * dt);
+        const drag = p.kind === 'dust' ? 1.45 : 1.8;
+        p.vx *= Math.exp(-drag * dt);
+        p.vy *= Math.exp(-drag * dt);
         p.x += p.vx * dt;
         p.y += p.vy * dt;
-        p.z += p.vz * dt;
-        p.vz *= Math.exp(-0.75 * dt);
+        p.z = Math.max(0.08, p.z + p.vz * dt);
+        p.vz *= Math.exp(-0.85 * dt);
         const ratio = p.life / p.maxLife;
-        if (ratio > 0.6) {
-          p.size += dt * (p.kind === 'smoke' ? 0.42 : 0.3);
+        if (ratio > 0.55) {
+          p.size += dt * (p.kind === 'dust' ? 0.52 : p.kind === 'smoke' ? 0.42 : 0.25);
         } else {
-          p.size = Math.max(0.04, p.size * Math.exp(-2.2 * dt));
+          p.size = Math.max(0.04, p.size * Math.exp(-2.1 * dt));
         }
       }
     }
@@ -1187,6 +1943,7 @@ export class DestructionWorld {
       const active =
         anyBuildingActive ||
         this.fracturedBuildings.size > 0 ||
+        this.fallingChunks.length > 0 ||
         this.debris.length > 0 ||
         this.rubble.length > 0 ||
         this.craters.length > 0 ||
