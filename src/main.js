@@ -4,6 +4,7 @@ import { generateCity, CITY_PRESETS } from './city.js';
 import { DestructionWorld } from './physics.js';
 import { SoundEngine } from './audio.js';
 import { WeaponSystem, WEAPONS, WEAPON_CATEGORIES } from './weapons.js';
+import { EXPERIMENTAL_ICONS } from './experimental.js';
 import { IsoRenderer } from './renderer.js';
 
 const canvas = document.getElementById('sim-canvas');
@@ -47,7 +48,7 @@ const elAudioBtn = document.getElementById('btn-audio');
 const elTabs = document.getElementById('weapon-tabs');
 const elDock = document.getElementById('weapon-dock');
 
-// Crisp minimalist architectural line-art icons for all 24 weapons
+// Crisp minimalist architectural line-art icons for all 54 weapons
 const WEAPON_ICONS = {
   railgun: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h16"/><path d="M14 8l6 4-6 4"/><path d="M6 8v8M10 9v6"/></svg>`,
   rockets: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16l9-9 5-1-1 5-9 9-4-4z"/><path d="M9 11l4 4"/><path d="M3 21l3-3"/></svg>`,
@@ -73,6 +74,7 @@ const WEAPON_ICONS = {
   tornado: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16M6 9h13M8 13h9M10 17h5M11.5 20.5h2"/></svg>`,
   lightning: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4.5 13h6.5l-1 9L19.5 11H13l0-9z"/></svg>`,
   implosion: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3" fill="currentColor"/><path d="M3 3l5 5M21 3l-5 5M3 21l5-5M21 21l-5-5"/><path d="M8 5v3H5M16 5v3h3M8 19v-3H5M16 19v-3h3"/></svg>`,
+  ...EXPERIMENTAL_ICONS,
 };
 
 function setPanMode(next) {
@@ -89,6 +91,7 @@ function setPanMode(next) {
     weapons.laser.active = false;
     weapons.saw.active = false;
     weapons.cannon.active = false;
+    if (weapons.experimental) weapons.experimental.onHoldEnd();
     weapons.hover = null;
     audio.stopLaser();
     elHint.textContent = 'PAN MODE: Left-drag anywhere to explore Downtown, Town, Rivers & Suburbs (press H or pick a weapon to fire)';
@@ -121,6 +124,8 @@ function renderDockForCategory(catId) {
       tab.setAttribute('aria-selected', active ? 'true' : 'false');
     }
   }
+  elDock.classList.toggle('experimental-dock', catId === 'experimental');
+  elDock.scrollLeft = 0;
   elDock.innerHTML = '';
   const list = WEAPONS.filter((w) => w.category === catId);
   const currentId = weapons ? weapons.activeId : 'railgun';
@@ -163,6 +168,16 @@ function buildWeaponDock() {
       elTabs.appendChild(tab);
     }
   }
+  elDock.addEventListener(
+    'wheel',
+    (e) => {
+      if (elDock.classList.contains('experimental-dock') && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        elDock.scrollLeft += e.deltaY;
+      }
+    },
+    { passive: false }
+  );
   renderDockForCategory('direct');
   selectWeapon('railgun');
 }
@@ -317,6 +332,7 @@ canvas.addEventListener('pointerdown', (e) => {
     weapons.laser.active = false;
     weapons.saw.active = false;
     weapons.cannon.active = false;
+    if (weapons.experimental) weapons.experimental.onHoldEnd();
     audio.stopLaser();
     const pts = Array.from(activePointers.values());
     pinchStartDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
@@ -400,7 +416,8 @@ canvas.addEventListener('pointerleave', () => {
   hoverScreenX = null;
   hoverScreenY = null;
   hoverDirty = false;
-  if (!weapons.aiming && !weapons.laser.active && !weapons.saw.active && !weapons.cannon.active) {
+  const expHold = weapons.experimental && (weapons.experimental.vacuum.active || weapons.experimental.shrinker.active);
+  if (!weapons.aiming && !weapons.laser.active && !weapons.saw.active && !weapons.cannon.active && !expHold) {
     weapons.hover = null;
   }
 });

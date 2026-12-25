@@ -214,6 +214,40 @@ export class DestructionWorld {
     return dx * dx + dy * dy + dz * dz <= r * r;
   }
 
+  // Returns the real live roof/top block position of a building, or null if completely destroyed!
+  getLiveBuildingTop(bldg) {
+    if (!bldg) return null;
+    if (!bldg.fractured) {
+      return {
+        x: bldg.bounds.cx,
+        y: bldg.bounds.cy,
+        z: bldg.bounds.maxZ,
+        alive: bldg.initialCount || 1,
+      };
+    }
+    const blocks = bldg.blocks;
+    let alive = 0;
+    let topB = null;
+    let topZ = -1;
+    for (let i = 0; i < blocks.length; i++) {
+      const bl = blocks[i];
+      if (!bl.alive || bl.collapsing) continue;
+      alive++;
+      const bz = bl.z + (bl.sagZ || 0) + bl.h;
+      if (bz > topZ) {
+        topZ = bz;
+        topB = bl;
+      }
+    }
+    if (!topB || alive === 0) return null;
+    return {
+      x: topB.x + (topB.sagX || 0),
+      y: topB.y + (topB.sagY || 0),
+      z: topZ,
+      alive,
+    };
+  }
+
   getDestructionPercent() {
     if (!this.city.totalBlocks) return 0;
     return Math.min(100, (this.destroyedBlocks / this.city.totalBlocks) * 100);
@@ -2582,24 +2616,26 @@ export class DestructionWorld {
             r: 0.3, maxR: 12.0, speed: 32, alpha: 0.92, color: 'cyan', width: 2.6,
           });
           this.spawnSparks(v.x, v.y, v.z + 0.5, 14, 11.0);
-          // Arc high-voltage lightning bolts to up to 4 neighboring buildings within 15 units!
+          // Arc high-voltage lightning bolts to up to 4 neighboring LIVE buildings within 15 units!
           const targets = [];
           forEachSectorBuilding(this.city, v.x - 16, v.x + 16, v.y - 16, v.y + 16, (tb) => {
             if (tb.blueprint && tb.blueprint.kind === 'tree') return;
-            const d = Math.hypot(tb.bounds.cx - v.x, tb.bounds.cy - v.y);
-            if (d > 1.8 && d <= 15.5) targets.push({ bldg: tb, d });
+            const live = this.getLiveBuildingTop(tb);
+            if (!live || live.alive < 2) return;
+            const d = Math.hypot(live.x - v.x, live.y - v.y);
+            if (d > 1.8 && d <= 15.5) targets.push({ live, d });
           });
           targets.sort((a, b) => a.d - b.d);
           const count = Math.min(4, targets.length);
           for (let ti = 0; ti < count; ti++) {
-            const tb = targets[ti].bldg;
-            const tz = Math.max(1.2, tb.bounds.maxZ * 0.55);
+            const live = targets[ti].live;
+            const tz = Math.max(0.8, live.z * 0.72);
             this.electricArcs.push({
               x0: v.x, y0: v.y, z0: v.z + 0.8,
-              x1: tb.bounds.cx, y1: tb.bounds.cy, z1: tz,
+              x1: live.x, y1: live.y, z1: tz,
               age: 0, duration: 0.38, color: 'cyan',
             });
-            this.explode(tb.bounds.cx, tb.bounds.cy, tz, 2.8, 250, {
+            this.explode(live.x, live.y, tz, 2.8, 250, {
               fireball: false, color: 'cyan', ejectSpeed: 7.5, noCrater: true, silent: true,
             });
           }

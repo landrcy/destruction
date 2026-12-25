@@ -3,6 +3,7 @@
 import { clamp } from './math.js';
 import { MATERIALS, WORLD_HALF, forEachSectorBuilding } from './city.js';
 import { packGridKey, fillAxisRotationMatrix } from './physics.js';
+import { KINETIC_WEAPON_IDS, GROUND_DRAG_WEAPON_IDS } from './experimental.js';
 
 const THEMES = {
   light: {
@@ -462,6 +463,9 @@ export class IsoRenderer {
     this._drawImplosions(ctx, weapons, camera, theme);
     this._drawGravityBombs(ctx, weapons, camera, theme);
     this._drawMushroomsOverlay(ctx, weapons, camera, theme);
+    if (weapons.experimental) {
+      weapons.experimental.draw(ctx, camera, theme, this);
+    }
     this._drawAimPreview(ctx, weapons, camera, theme, false);
 
     // 9. Rewind Mode subtle minimalist architectural viewfinder border
@@ -2549,9 +2553,14 @@ export class IsoRenderer {
     const target = weapons.aiming ? weapons.aimCurrent : hover;
     if (!target) return;
 
-    const accentColor = w.id === 'ice' ? theme.ice : w.id === 'gravbomb' ? theme.violet : theme.vermilion;
+    const accentColor =
+      w.id === 'ice' || w.id === 'frostlance' || w.id === 'lightning'
+        ? theme.ice
+        : w.id === 'gravbomb' || w.id === 'gravwell' || w.id === 'timebomb' || w.id === 'shrinker'
+        ? theme.violet
+        : theme.vermilion;
 
-    // Ground-pass draws flat blast radius contour ring & freehand Fault Line path preview under buildings
+    // Ground-pass draws exact blast footprint contour, Laser Grid cage footprint, Vacuum suction ring & Fault Line preview
     if (groundPass) {
       if (w.mode === 'draw-path') {
         const draft = weapons.faultDraft;
@@ -2590,27 +2599,95 @@ export class IsoRenderer {
         return;
       }
 
-      if (w.mode === 'aim-point' || w.id === 'laser' || w.id === 'autocannon') {
+      if (w.id === 'lasergrid') {
+        const half = 9.5;
         ctx.save();
-        ctx.strokeStyle = weapons.aiming ? accentColor : theme.inkSoft;
-        ctx.lineWidth = weapons.aiming ? 1.85 : 1.1;
+        ctx.strokeStyle = weapons.aiming ? theme.vermilion : theme.inkSoft;
+        ctx.lineWidth = weapons.aiming ? 1.8 : 1.1;
         ctx.setLineDash(weapons.aiming ? [6, 3] : [4, 4]);
-        this._strokeIsoCircle(
-          ctx,
-          camera,
-          target.x,
-          target.y,
-          Math.max(0.05, target.z),
-          w.radius * (weapons.aiming ? 0.92 : 0.62),
-          28
-        );
+        const c0 = camera.project(target.x - half, target.y - half, 0.08);
+        const c1 = camera.project(target.x + half, target.y - half, 0.08);
+        const c2 = camera.project(target.x + half, target.y + half, 0.08);
+        const c3 = camera.project(target.x - half, target.y + half, 0.08);
+        ctx.beginPath();
+        ctx.moveTo(c0.x, c0.y);
+        ctx.lineTo(c1.x, c1.y);
+        ctx.lineTo(c2.x, c2.y);
+        ctx.lineTo(c3.x, c3.y);
+        ctx.closePath();
+        ctx.stroke();
+
+        // Crisp inner slice lines showing exact crisscross cut lanes
+        ctx.lineWidth = weapons.aiming ? 1.0 : 0.75;
+        ctx.globalAlpha = weapons.aiming ? 0.55 : 0.32;
+        for (const off of [-4.75, 0, 4.75]) {
+          const a1 = camera.project(target.x + off, target.y - half, 0.08);
+          const a2 = camera.project(target.x + off, target.y + half, 0.08);
+          const b1 = camera.project(target.x - half, target.y + off, 0.08);
+          const b2 = camera.project(target.x + half, target.y + off, 0.08);
+          ctx.beginPath();
+          ctx.moveTo(a1.x, a1.y); ctx.lineTo(a2.x, a2.y);
+          ctx.moveTo(b1.x, b1.y); ctx.lineTo(b2.x, b2.y);
+          ctx.stroke();
+        }
+        ctx.restore();
+        return;
+      }
+
+      if (w.id === 'vacuum') {
+        const vacActive = weapons.experimental && weapons.experimental.vacuum.active;
+        ctx.save();
+        ctx.strokeStyle = vacActive ? theme.vermilion : theme.inkSoft;
+        ctx.lineWidth = vacActive ? 1.85 : 1.2;
+        ctx.setLineDash([5, 4]);
+        this._strokeIsoCircle(ctx, camera, target.x, target.y, 0.08, 6.0, 28);
+        if (target.z > 0.55) {
+          ctx.globalAlpha = 0.5;
+          this._strokeIsoCircle(ctx, camera, target.x, target.y, target.z, 3.6, 20);
+        }
+        ctx.restore();
+        return;
+      }
+
+      if (w.mode === 'aim-point' || w.id === 'laser' || w.id === 'autocannon' || w.id === 'shrinker') {
+        ctx.save();
+        const rad = w.id === 'laser' ? 1.15 : w.radius * (weapons.aiming ? 0.96 : 0.78);
+        ctx.strokeStyle = weapons.aiming ? accentColor : theme.inkSoft;
+        ctx.lineWidth = weapons.aiming ? 1.85 : 1.15;
+        ctx.setLineDash(weapons.aiming ? [6, 3] : [4, 4]);
+        this._strokeIsoCircle(ctx, camera, target.x, target.y, Math.max(0.06, target.z), rad, 28);
+        if (target.z > 0.6) {
+          ctx.globalAlpha = 0.34;
+          ctx.lineWidth = 0.95;
+          this._strokeIsoCircle(ctx, camera, target.x, target.y, 0.06, Math.min(rad, 4.5), 22);
+        }
         ctx.restore();
       }
       return;
     }
 
-    // Foreground-pass draws crisp aiming trajectories, head-on laser sightlines, Tether cables & lock-on reticles!
+    // Foreground-pass draws crisp aiming trajectories, 3D elevation plumb-line, kinetic speed tag, Tether cables & lock-on reticles!
     ctx.save();
+
+    // 3D Vertical Plumb-Line from ground (z=0) straight up to exact target elevation (z>0.55) so depth is 100% unambiguous!
+    if (target.z > 0.55 && !(w.mode === 'aim-dir' && weapons.aiming && GROUND_DRAG_WEAPON_IDS.has(w.id))) {
+      const pGround = camera.project(target.x, target.y, 0.05);
+      const pElev = camera.project(target.x, target.y, target.z);
+      ctx.strokeStyle = weapons.aiming ? accentColor : theme.inkSoft;
+      ctx.lineWidth = 1.05;
+      ctx.globalAlpha = weapons.aiming ? 0.72 : 0.48;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(pGround.x, pGround.y);
+      ctx.lineTo(pElev.x, pElev.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = weapons.aiming ? accentColor : theme.inkSoft;
+      ctx.beginPath();
+      ctx.arc(pGround.x, pGround.y, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
 
     if (w.mode === 'tether' && weapons.aiming && weapons.aimStart) {
       const pA = camera.project(weapons.aimStart.x, weapons.aimStart.y, Math.max(0.5, weapons.aimStart.z));
@@ -2676,27 +2753,28 @@ export class IsoRenderer {
 
     if (w.mode === 'aim-dir' && weapons.aiming && weapons.aimStart) {
       const vec = weapons.computeHeadOnVector(weapons.aimStart, weapons.aimCurrent);
-      const endDist = w.id === 'railgun' ? 42 : vec.customDrag ? Math.max(8, vec.dist) : 26;
+      const isGroundDrag = GROUND_DRAG_WEAPON_IDS.has(w.id);
+      const endDist = w.id === 'railgun' || w.id === 'javelin' ? 42 : vec.customDrag ? Math.max(6, vec.dist) : 26;
       const ax = vec.ox;
       const ay = vec.oy;
-      const az = Math.max(0.5, vec.oz);
-      const bx = vec.customDrag && w.id !== 'railgun' ? vec.tx : vec.ox + vec.nx * endDist;
-      const by = vec.customDrag && w.id !== 'railgun' ? vec.ty : vec.oy + vec.ny * endDist;
-      const bz = Math.max(0.5, vec.tz);
+      const az = isGroundDrag ? 0.25 : Math.max(0.55, vec.oz);
+      const bx = vec.customDrag && w.id !== 'railgun' && w.id !== 'javelin' ? vec.tx : vec.ox + vec.nx * endDist;
+      const by = vec.customDrag && w.id !== 'railgun' && w.id !== 'javelin' ? vec.ty : vec.oy + vec.ny * endDist;
+      const bz = isGroundDrag ? 0.25 : Math.max(0.55, vec.tz);
 
       const pA = camera.project(ax, ay, az);
       const pB = camera.project(bx, by, bz);
 
-      // Head-on sightline / vector trajectory
-      ctx.strokeStyle = theme.vermilion;
-      ctx.lineWidth = w.id === 'railgun' ? 2.4 : 2.0;
+      // Exact spawn-to-impact vector trajectory
+      ctx.strokeStyle = accentColor;
+      ctx.lineWidth = w.id === 'railgun' || w.id === 'javelin' ? 2.4 : 2.0;
       ctx.setLineDash([7, 4]);
       ctx.beginPath();
       ctx.moveTo(pA.x, pA.y);
       ctx.lineTo(pB.x, pB.y);
       ctx.stroke();
 
-      // For Rockets, show the 5-missile spread fan!
+      // For Rockets, show the exact 5-missile spread fan!
       if (w.id === 'rockets') {
         const perpX = -vec.ny;
         const perpY = vec.nx;
@@ -2713,10 +2791,21 @@ export class IsoRenderer {
         ctx.globalAlpha = 1;
       }
 
+      // Exact origin dot when dragging
+      ctx.setLineDash([]);
+      if (vec.customDrag) {
+        ctx.fillStyle = theme.bg;
+        ctx.strokeStyle = accentColor;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(pA.x, pA.y, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
       // Impact target ring on exact facade/elevation
       const pT = camera.project(vec.tx, vec.ty, bz);
-      ctx.setLineDash([]);
-      ctx.strokeStyle = theme.vermilion;
+      ctx.strokeStyle = accentColor;
       ctx.lineWidth = 1.8;
       ctx.beginPath();
       ctx.arc(pT.x, pT.y, 8, 0, Math.PI * 2);
@@ -2724,7 +2813,7 @@ export class IsoRenderer {
 
       // Arrowhead along direction
       const ang = Math.atan2(pB.y - pA.y, pB.x - pA.x);
-      ctx.fillStyle = theme.vermilion;
+      ctx.fillStyle = accentColor;
       ctx.strokeStyle = theme.ink;
       ctx.lineWidth = 1.2;
       ctx.beginPath();
@@ -2734,17 +2823,55 @@ export class IsoRenderer {
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
+
+      // Live kinetic drag speed multiplier tag for kinetic weapons!
+      if (KINETIC_WEAPON_IDS.has(w.id) && vec.customDrag && Math.hypot(pB.x - pA.x, pB.y - pA.y) > 36) {
+        const mx = (pA.x + pB.x) * 0.5;
+        const my = (pA.y + pB.y) * 0.5 - 12;
+        const label = `${vec.speedMult.toFixed(1)}× SPD`;
+        ctx.font = '700 10px "JetBrains Mono", ui-monospace, monospace';
+        const tw = ctx.measureText(label).width;
+        const bw = tw + 12;
+        const bh = 18;
+        ctx.fillStyle = theme.bg;
+        ctx.strokeStyle = accentColor;
+        ctx.lineWidth = 1.3;
+        ctx.fillRect(mx - bw * 0.5, my - bh * 0.5, bw, bh);
+        ctx.strokeRect(mx - bw * 0.5, my - bh * 0.5, bw, bh);
+        ctx.fillStyle = accentColor;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, mx, my + 0.5);
+      }
+
       ctx.restore();
       return;
     }
 
-    // Live head-on sightline while hovering Railgun / Rockets / Autocannon / Shock Wall / Plasma Saw!
-    if ((w.id === 'railgun' || w.id === 'rockets' || w.id === 'autocannon' || w.id === 'shockwave' || w.id === 'saw') && hover) {
+    // Live vertical beam guide when hovering Orbital Laser so cut point is dead-on!
+    if (w.id === 'laser' && hover) {
+      const pTop = camera.project(hover.x, hover.y, hover.z + 24);
+      const pHit = camera.project(hover.x, hover.y, Math.max(0.05, hover.z));
+      ctx.strokeStyle = weapons.laser.active ? theme.vermilion : theme.inkSoft;
+      ctx.lineWidth = weapons.laser.active ? 1.8 : 1.1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(pTop.x, pTop.y);
+      ctx.lineTo(pHit.x, pHit.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Live head-on sightline while hovering Railgun / Rockets / Autocannon / Shock Wall / Plasma Saw / Javelin / Frost Lance!
+    if (
+      (w.id === 'railgun' || w.id === 'rockets' || w.id === 'autocannon' || w.id === 'shockwave' || w.id === 'saw' || w.id === 'javelin' || w.id === 'frostlance') &&
+      hover
+    ) {
       const fwd = camera.forwardHorizontal();
       const tz = Math.max(0.55, hover.z);
-      const pFrom = camera.project(hover.x - fwd.x * 18, hover.y - fwd.y * 18, tz + 0.6);
+      const pFrom = camera.project(hover.x - fwd.x * 18, hover.y - fwd.y * 18, tz);
       const pTo = camera.project(hover.x, hover.y, tz);
-      ctx.strokeStyle = weapons.cannon.active || weapons.saw.active ? theme.vermilion : theme.inkSoft;
+      ctx.strokeStyle = weapons.cannon.active || weapons.saw.active ? accentColor : theme.inkSoft;
       ctx.lineWidth = weapons.cannon.active || weapons.saw.active ? 1.8 : 1.1;
       ctx.setLineDash([4, 5]);
       ctx.beginPath();
@@ -2754,10 +2881,13 @@ export class IsoRenderer {
       ctx.setLineDash([]);
     }
 
-    // Incoming parabolic drop arc preview when holding Shell, Bunker Drill, Nova, Ice Bomb, or Gravity Bomb!
-    if (weapons.aiming && (w.id === 'artillery' || w.id === 'bunker' || w.id === 'nuke' || w.id === 'ice' || w.id === 'gravbomb')) {
-      const pTop = camera.project(target.x - 4.5, target.y - 4.5, target.z + 24);
-      const pMid = camera.project(target.x - 1.8, target.y - 1.8, target.z + 15);
+    // Incoming drop arc preview when holding Shell, Bunker Drill, Nova, Ice Bomb, Gravity Bomb, Sky Anvil, or Cluster!
+    if (
+      weapons.aiming &&
+      (w.id === 'artillery' || w.id === 'bunker' || w.id === 'nuke' || w.id === 'ice' || w.id === 'gravbomb' || w.id === 'anvil' || w.id === 'cluster')
+    ) {
+      const pTop = camera.project(target.x - (w.id === 'anvil' ? 0 : 4.5), target.y - (w.id === 'anvil' ? 0 : 4.5), target.z + 24);
+      const pMid = camera.project(target.x - (w.id === 'anvil' ? 0 : 1.8), target.y - (w.id === 'anvil' ? 0 : 1.8), target.z + 15);
       const pEnd = camera.project(target.x, target.y, target.z);
       ctx.strokeStyle = accentColor;
       ctx.lineWidth = 1.7;
@@ -2782,8 +2912,21 @@ export class IsoRenderer {
 
     // Crisp minimalist targeting reticle
     const pt = camera.project(target.x, target.y, target.z);
-    const activeAccent = weapons.aiming || w.id === 'nuke' || w.id === 'laser' || w.id === 'c4' || w.id === 'railgun' || w.id === 'tether' || w.id === 'fault' || w.id === 'ice' || w.id === 'gravbomb' || w.id === 'lightning' || w.id === 'lasergrid' || w.id === 'implosion';
-    const col = w.id === 'lightning' ? theme.ice : activeAccent ? accentColor : theme.ink;
+    const activeAccent =
+      weapons.aiming ||
+      w.category === 'experimental' ||
+      w.id === 'nuke' ||
+      w.id === 'laser' ||
+      w.id === 'c4' ||
+      w.id === 'railgun' ||
+      w.id === 'tether' ||
+      w.id === 'fault' ||
+      w.id === 'ice' ||
+      w.id === 'gravbomb' ||
+      w.id === 'lightning' ||
+      w.id === 'lasergrid' ||
+      w.id === 'implosion';
+    const col = activeAccent ? accentColor : theme.ink;
     ctx.strokeStyle = col;
     ctx.lineWidth = weapons.aiming ? 1.75 : 1.3;
     const r = weapons.aiming ? 9 : 7;

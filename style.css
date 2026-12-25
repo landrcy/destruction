@@ -253,6 +253,27 @@ body {
   display: none;
 }
 
+.weapon-dock.experimental-dock {
+  max-width: min(94vw, 940px);
+  justify-content: flex-start;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-soft) transparent;
+}
+
+.weapon-dock.experimental-dock::-webkit-scrollbar {
+  display: block;
+  height: 5px;
+}
+
+.weapon-dock.experimental-dock::-webkit-scrollbar-thumb {
+  background: var(--border-soft);
+}
+
+.weapon-dock.experimental-dock .weapon-btn {
+  flex: 0 0 auto;
+  min-width: 78px;
+}
+
 .weapon-btn {
   position: relative;
   appearance: none;

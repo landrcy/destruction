@@ -1,11 +1,13 @@
-// Weapons Arsenal — 24 Punchy Sandbox Weapons across Direct · Heavy · Exotic with Spatial-Sector Lazy-Fracture
+// Weapons Arsenal — 54 Sandbox Weapons across Direct · Heavy · Exotic · Experimental with Spatial-Sector Lazy-Fracture
 import { clamp } from './math.js';
 import { forEachSectorBuilding } from './city.js';
+import { EXPERIMENTAL_WEAPONS, ExperimentalSystem } from './experimental.js';
 
 export const WEAPON_CATEGORIES = [
   { id: 'direct', label: 'DIRECT' },
   { id: 'heavy', label: 'HEAVY' },
   { id: 'exotic', label: 'EXOTIC' },
+  { id: 'experimental', label: 'EXPERIMENTAL' },
 ];
 
 export const WEAPONS = [
@@ -230,6 +232,7 @@ export const WEAPONS = [
     mode: 'aim-point',
     radius: 10.5,
   },
+  ...EXPERIMENTAL_WEAPONS,
 ];
 
 export class WeaponSystem {
@@ -270,6 +273,8 @@ export class WeaponSystem {
     this.aimStart = null;
     this.aimCurrent = null;
     this.aimHoldTime = 0;
+
+    this.experimental = new ExperimentalSystem(this);
   }
 
   reset(world) {
@@ -301,6 +306,7 @@ export class WeaponSystem {
     this.aiming = false;
     this.aimStart = null;
     this.aimCurrent = null;
+    if (this.experimental) this.experimental.reset(world);
     if (this.audio) this.audio.stopLaser();
   }
 
@@ -330,6 +336,7 @@ export class WeaponSystem {
     this.aiming = false;
     this.aimStart = null;
     this.aimCurrent = null;
+    if (this.experimental) this.experimental.clearTransient();
     if (this.audio) this.audio.stopLaser();
   }
 
@@ -346,6 +353,7 @@ export class WeaponSystem {
     this.laser.active = false;
     this.saw.active = false;
     this.cannon.active = false;
+    if (this.experimental) this.experimental.onHoldEnd();
     if (this.audio) this.audio.stopLaser();
   }
 
@@ -357,36 +365,39 @@ export class WeaponSystem {
     if (dist > 1.35) {
       const nx = dx / dist;
       const ny = dy / dist;
-      const targetZ = Math.max(0.6, start.z);
+      const z = Math.max(0.55, start.z);
+      const speedMult = clamp(0.65 + (dist - 1.35) * 0.115, 0.7, 3.0);
       return {
         customDrag: true,
         ox: start.x,
         oy: start.y,
-        oz: targetZ,
+        oz: z,
         tx: end.x,
         ty: end.y,
-        tz: Math.max(0.6, end.z),
+        tz: z,
         nx,
         ny,
         dist,
+        speedMult,
       };
     }
 
     const fwd = this.camera.forwardHorizontal();
     const target = end || start;
     const z = Math.max(0.55, target.z);
-    const launchBack = 32;
+    const launchBack = 30;
     return {
       customDrag: false,
       ox: target.x - fwd.x * launchBack,
       oy: target.y - fwd.y * launchBack,
-      oz: z + 0.8,
+      oz: z,
       tx: target.x,
       ty: target.y,
       tz: z,
       nx: fwd.x,
       ny: fwd.y,
       dist: launchBack,
+      speedMult: 1.0,
     };
   }
 
@@ -399,18 +410,18 @@ export class WeaponSystem {
         this.laser.active = true;
         this.laser.x = hit.x;
         this.laser.y = hit.y;
-        this.laser.z = hit.z;
-        this.laser.trail = [{ x: hit.x, y: hit.y, z: hit.z, age: 0 }];
+        this.laser.z = Math.max(0, hit.z);
+        this.laser.trail = [{ x: hit.x, y: hit.y, z: Math.max(0, hit.z), age: 0 }];
         if (this.audio) this.audio.startLaser();
-        this._sliceLaser(hit.x, hit.y, hit.z, 0.05);
+        this._sliceLaser(hit.x, hit.y, Math.max(0, hit.z), 0.05);
       } else if (w.id === 'saw') {
         const fwd = this.camera.forwardHorizontal();
         this.saw.active = true;
         this.saw.x = hit.x;
         this.saw.y = hit.y;
-        this.saw.z = Math.max(0.6, hit.z);
-        this.saw.ox = hit.x - fwd.x * 28;
-        this.saw.oy = hit.y - fwd.y * 28;
+        this.saw.z = Math.max(0.45, hit.z);
+        this.saw.ox = hit.x - fwd.x * 26;
+        this.saw.oy = hit.y - fwd.y * 26;
         this.saw.trail = [{ x: hit.x, y: hit.y, z: this.saw.z, age: 0 }];
         if (this.audio) this.audio.startLaser();
         this._sliceHorizontalSaw(hit.x, hit.y, this.saw.z, 0.05);
@@ -421,6 +432,8 @@ export class WeaponSystem {
         this.cannon.z = hit.z;
         this.cannon.cooldown = 0;
         this._fireCannonRound(hit);
+      } else if (this.experimental && this.experimental.onHoldStart(w.id, hit)) {
+        return;
       }
       return;
     }
@@ -448,20 +461,23 @@ export class WeaponSystem {
     if (this.laser.active) {
       this.laser.x = hit.x;
       this.laser.y = hit.y;
-      this.laser.z = hit.z;
+      this.laser.z = Math.max(0, hit.z);
     }
     if (this.saw.active) {
       const fwd = this.camera.forwardHorizontal();
       this.saw.x = hit.x;
       this.saw.y = hit.y;
-      if (hit.hit) this.saw.z = this.saw.z * 0.72 + Math.max(0.6, hit.z) * 0.28;
-      this.saw.ox = hit.x - fwd.x * 28;
-      this.saw.oy = hit.y - fwd.y * 28;
+      this.saw.z = Math.max(0.45, hit.z);
+      this.saw.ox = hit.x - fwd.x * 26;
+      this.saw.oy = hit.y - fwd.y * 26;
     }
     if (this.cannon.active) {
       this.cannon.x = hit.x;
       this.cannon.y = hit.y;
       this.cannon.z = hit.z;
+    }
+    if (this.experimental) {
+      this.experimental.onHoldMove(hit);
     }
   }
 
@@ -475,6 +491,9 @@ export class WeaponSystem {
     }
     if (this.cannon.active) {
       this.cannon.active = false;
+    }
+    if (this.experimental) {
+      this.experimental.onHoldEnd();
     }
 
     if (!this.aiming) return;
@@ -507,16 +526,17 @@ export class WeaponSystem {
     } else if (id === 'rockets') {
       const perpX = -vec.ny;
       const perpY = vec.nx;
+      const speed = vec.customDrag ? clamp(28 + vec.dist * 2.2, 32, 78) : 46;
+      const power = vec.customDrag ? clamp(220 + vec.dist * 9.5, 240, 440) : 285;
       for (let i = 0; i < 5; i++) {
-        const spread = (i - 2) * 0.72;
-        const delay = i * 0.055;
-        const speed = 44;
-        const sx = vec.ox + perpX * spread * 1.4;
-        const sy = vec.oy + perpY * spread * 1.4;
-        const sz = Math.max(0.6, vec.oz + (Math.random() - 0.5) * 0.8);
-        const tx = vec.tx + perpX * spread + (Math.random() - 0.5) * 0.35;
-        const ty = vec.ty + perpY * spread + (Math.random() - 0.5) * 0.35;
-        const tz = Math.max(0.45, vec.tz + (Math.random() - 0.5) * 0.45);
+        const spread = (i - 2) * 0.65;
+        const delay = i * 0.05;
+        const sx = vec.ox + perpX * spread * 1.15;
+        const sy = vec.oy + perpY * spread * 1.15;
+        const sz = Math.max(0.55, vec.oz + (Math.random() - 0.5) * 0.45);
+        const tx = vec.tx + perpX * spread + (Math.random() - 0.5) * 0.25;
+        const ty = vec.ty + perpY * spread + (Math.random() - 0.5) * 0.25;
+        const tz = Math.max(0.55, vec.tz + (Math.random() - 0.5) * 0.3);
         const ddx = tx - sx, ddy = ty - sy, ddz = tz - sz;
         const len = Math.max(0.5, Math.hypot(ddx, ddy, ddz));
 
@@ -529,40 +549,42 @@ export class WeaponSystem {
           vy: (ddy / len) * speed,
           vz: (ddz / len) * speed,
           delay,
-          maxDist: len + 6,
+          maxDist: Math.max(len + 8, 42),
           traveled: 0,
           radius: 2.65,
-          power: 280,
+          power,
           trail: [],
         });
       }
       if (this.audio) this.audio.playRocket();
     } else if (id === 'wrecking') {
       if (!vec.customDrag) {
-        const speed = 37;
+        const speed = 38;
         this.rams.push({
           x: vec.ox + vec.nx * 10,
           y: vec.oy + vec.ny * 10,
-          z: Math.max(1.3, vec.tz),
+          z: Math.max(1.2, vec.tz),
           vx: vec.nx * speed,
           vy: vec.ny * speed,
-          vz: 1.2,
+          vz: 1.0,
           r: 1.25,
-          energy: 38,
+          energy: 40,
           age: 0,
           trail: [],
         });
       } else {
-        const speed = clamp(vec.dist * 3.9, 20, 46);
+        // Drag further = faster & heavier kinetic battering ram!
+        const speed = clamp(14 + vec.dist * 2.4, 16, 66);
+        const energy = clamp(24 + vec.dist * 2.8, 28, 96);
         this.rams.push({
-          x: start.x - vec.nx * 2.2,
-          y: start.y - vec.ny * 2.2,
-          z: Math.max(1.3, start.z),
+          x: start.x,
+          y: start.y,
+          z: Math.max(1.2, start.z),
           vx: vec.nx * speed,
           vy: vec.ny * speed,
-          vz: 2.0,
+          vz: 1.4,
           r: 1.25,
-          energy: 40,
+          energy,
           age: 0,
           trail: [],
         });
@@ -571,13 +593,14 @@ export class WeaponSystem {
     } else if (id === 'shockwave') {
       const ox = vec.customDrag ? start.x : vec.tx - vec.nx * 14;
       const oy = vec.customDrag ? start.y : vec.ty - vec.ny * 14;
+      const speed = vec.customDrag ? clamp(20 + vec.dist * 1.6, 22, 56) : 32;
       this.sonicWalls.push({
         x: ox,
         y: oy,
         z: Math.max(1.2, vec.tz),
         nx: vec.nx,
         ny: vec.ny,
-        speed: 30,
+        speed,
         halfWidth: 6.2,
         age: 0,
         duration: 1.45,
@@ -641,8 +664,8 @@ export class WeaponSystem {
       });
       if (this.audio) this.audio.playBeep(620);
     } else if (id === 'boulder') {
-      // Colossal rolling monolith boulder: kinetic damage scales directly with speed^2 (drag further = faster & harder smash!)
-      const speed = vec.customDrag ? clamp(12 + vec.dist * 1.9, 14, 54) : 34;
+      // Colossal rolling monolith boulder: further drag = much faster kinetic smash!
+      const speed = vec.customDrag ? clamp(12 + vec.dist * 2.25, 14, 64) : 34;
       const ox = vec.customDrag ? start.x : vec.tx - vec.nx * 16;
       const oy = vec.customDrag ? start.y : vec.ty - vec.ny * 16;
       this.boulders.push({
@@ -659,11 +682,11 @@ export class WeaponSystem {
         trailTick: 0,
       });
       this.world.pushEvent('MEGA BOULDER STRIKE!', false);
-      this.camera.addShake(clamp(speed * 0.1, 2.0, 5.2));
+      this.camera.addShake(clamp(speed * 0.09, 2.0, 5.4));
       if (this.audio) this.audio.playBoulder();
     } else if (id === 'tornado') {
       // Roaming architectural cyclone funnel ripping facades & slinging cubes skyward!
-      const spd = vec.customDrag ? clamp(4.5 + vec.dist * 0.25, 5.5, 11.5) : 7.5;
+      const spd = vec.customDrag ? clamp(4.5 + vec.dist * 0.35, 5.5, 14.0) : 7.5;
       this.tornadoes.push({
         x: start.x,
         y: start.y,
@@ -680,15 +703,17 @@ export class WeaponSystem {
       this.world.pushEvent('CYCLONE TOUCHDOWN!', false);
       this.camera.addShake(3.6);
       if (this.audio) this.audio.playTornado();
+    } else if (this.experimental) {
+      this.experimental.fireDirectional(id, start, end, vec);
     }
   }
 
   _fireRailgun(vec) {
-    // AABB-first Railgun: only fractures buildings intersecting the beam!
+    // AABB-first Railgun: fires at exact elevation vec.oz matching aiming sightline!
     const beamLen = 68;
     const x0 = vec.ox;
     const y0 = vec.oy;
-    const z0 = Math.max(0.55, vec.tz);
+    const z0 = Math.max(0.55, vec.oz);
 
     const affected = new Map();
     const pierceRadius = 1.55;
@@ -1010,6 +1035,8 @@ export class WeaponSystem {
       this.world.pushEvent(chargeScale >= 1.55 ? `MEGA IMPLOSION ${chargeScale.toFixed(1)}×!` : 'IMPLOSION CORE!', chargeScale >= 1.55);
       this.camera.addShake(3.4 * chargeScale);
       if (this.audio) this.audio.playImplosion(false);
+    } else if (this.experimental) {
+      this.experimental.firePoint(id, hit, holdTime);
     }
   }
 
@@ -1029,14 +1056,14 @@ export class WeaponSystem {
 
   _sliceLaser(lx, ly, lz, dt) {
     const affectedBuildings = new Set();
-    const cutRadius = 1.6;
+    const cutRadius = 1.15;
 
     forEachSectorBuilding(this.world.city, lx - cutRadius - 1, lx + cutRadius + 1, ly - cutRadius - 1, ly + cutRadius + 1, (bldg) => {
       const bd = bldg.bounds;
       if (lx < bd.minX - cutRadius || lx > bd.maxX + cutRadius || ly < bd.minY - cutRadius || ly > bd.maxY + cutRadius) {
         return;
       }
-      if (bd.maxZ < lz - 1.0) return;
+      if (bd.maxZ < lz - 2.8) return;
 
       this.world.ensureFractured(bldg);
       const blocks = bldg.blocks;
@@ -1048,18 +1075,19 @@ export class WeaponSystem {
         const bz = b.z + (b.sagZ || 0);
         const d2 = Math.hypot(bx - lx, by - ly);
         if (d2 > cutRadius) continue;
-        if (bz + b.h < lz - 1.0) continue;
+        // Cut precisely around the touched point & drill cleanly down through touched top faces
+        if (bz + b.h < lz - 2.8) continue;
 
-        const factor = clamp(1 - d2 / cutRadius, 0.35, 1);
-        b.hp -= 680 * factor * dt;
-        b.scorch = clamp(b.scorch + dt * 4.2, 0, 1);
+        const factor = clamp(1 - d2 / cutRadius, 0.45, 1);
+        b.hp -= 860 * factor * dt;
+        b.scorch = clamp(b.scorch + dt * 4.8, 0, 1);
         b.burn = Math.max(b.burn, 2.5);
 
         if (b.hp <= 0) {
           this.world.destroyBlock(
             b,
-            (bx - lx) * 3.5 + (Math.random() - 0.5) * 1.6,
-            (by - ly) * 3.5 + (Math.random() - 0.5) * 1.6,
+            (bx - lx) * 3.5 + (Math.random() - 0.5) * 1.4,
+            (by - ly) * 3.5 + (Math.random() - 0.5) * 1.4,
             1.6,
             true
           );
@@ -1079,13 +1107,13 @@ export class WeaponSystem {
     if (Math.random() < 0.7) {
       this.world.spawnParticle({
         kind: 'fire',
-        x: lx + (Math.random() - 0.5) * 0.4,
-        y: ly + (Math.random() - 0.5) * 0.4,
-        z: Math.max(0.2, lz + Math.random() * 0.6),
-        vx: (Math.random() - 0.5) * 3.5,
-        vy: (Math.random() - 0.5) * 3.5,
-        vz: 2.2 + Math.random() * 3.2,
-        size: 0.24 + Math.random() * 0.24,
+        x: lx + (Math.random() - 0.5) * 0.3,
+        y: ly + (Math.random() - 0.5) * 0.3,
+        z: Math.max(0.2, lz + Math.random() * 0.5),
+        vx: (Math.random() - 0.5) * 3.2,
+        vy: (Math.random() - 0.5) * 3.2,
+        vz: 2.2 + Math.random() * 3.0,
+        size: 0.22 + Math.random() * 0.22,
         life: 0.28 + Math.random() * 0.25,
         maxLife: 0.53,
       });
@@ -1100,7 +1128,7 @@ export class WeaponSystem {
       this.world.craters.push({
         x: lx,
         y: ly,
-        r: 0.75,
+        r: 0.72,
         baseAlpha: 0.72,
         alpha: 0.72,
         scale: 1.0,
@@ -1116,10 +1144,10 @@ export class WeaponSystem {
     const affected = new Set();
     const fwd = this.camera.forwardHorizontal();
 
-    forEachSectorBuilding(this.world.city, sx - 9, sx + 9, sy - 9, sy + 9, (bldg) => {
+    forEachSectorBuilding(this.world.city, sx - 7, sx + 7, sy - 7, sy + 7, (bldg) => {
       const bd = bldg.bounds;
-      if (sz < bd.minZ - 1.2 || sz > bd.maxZ + 1.2) return;
-      if (Math.hypot(bd.cx - sx, bd.cy - sy) > Math.hypot(bd.maxX - bd.minX, bd.maxY - bd.minY) * 0.5 + 7) {
+      if (sz < bd.minZ - 0.9 || sz > bd.maxZ + 0.9) return;
+      if (Math.hypot(bd.cx - sx, bd.cy - sy) > Math.hypot(bd.maxX - bd.minX, bd.maxY - bd.minY) * 0.5 + 5.5) {
         return;
       }
 
@@ -1131,18 +1159,18 @@ export class WeaponSystem {
         const bx = b.x + (b.sagX || 0);
         const by = b.y + (b.sagY || 0);
         const bz = b.z + (b.sagZ || 0) + b.h * 0.5;
-        if (Math.abs(bz - sz) > 0.95) continue;
+        if (Math.abs(bz - sz) > 0.72) continue;
 
         const dx = bx - sx;
         const dy = by - sy;
         const along = dx * fwd.x + dy * fwd.y;
-        if (along < -1.8 || along > 6.5) continue;
+        if (along < -1.0 || along > 3.8) continue;
         const perp = Math.abs(-dx * fwd.y + dy * fwd.x);
-        if (perp > 1.55) continue;
+        if (perp > 0.92) continue;
 
-        const factor = clamp(1 - perp / 1.6, 0.35, 1);
-        b.hp -= 780 * factor * dt;
-        b.scorch = clamp(b.scorch + dt * 4.5, 0, 1);
+        const factor = clamp(1 - perp / 1.0, 0.45, 1);
+        b.hp -= 920 * factor * dt;
+        b.scorch = clamp(b.scorch + dt * 5.0, 0, 1);
         b.burn = Math.max(b.burn, 2.0);
         if (b.hp <= 0) {
           this.world.destroyBlock(b, fwd.x * 5.2, fwd.y * 5.2, 0.8, true);
@@ -2502,6 +2530,10 @@ export class WeaponSystem {
 
       if (imp.age >= imp.endDur) this.implosions.splice(i, 1);
     }
+
+    if (this.experimental) {
+      this.experimental.update(dt);
+    }
   }
 
   // Deterministic crisp midpoint-displaced jagged 3D lightning polyline + clean tapered sub-branches (ZERO per-frame glitch!)
@@ -2555,37 +2587,46 @@ export class WeaponSystem {
     return { pts, branches };
   }
 
-  // Chain-Lightning Storm: crisp forked sky bolt -> chains cleanly across up to 5 nearby tall/steel towers!
+  // Chain-Lightning Storm: crisp forked sky bolt -> chains ONLY across live standing roofs/blocks (never invisible broken buildings!)
   _strikeChainLightning(tx, ty, tz, startBldg) {
     const visited = new Set();
     let curX = tx;
     let curY = ty;
-    let curZ = Math.max(0.6, tz);
+    let curZ = Math.max(0.4, tz);
     let curBldg = startBldg;
+    let liveStart = curBldg ? this.world.getLiveBuildingTop(curBldg) : null;
+    if (!liveStart) curBldg = null;
 
-    // If user clicked slightly beside a skyscraper, snap cleanly to the nearest tall building within 7 units!
+    // If user clicked slightly beside a live skyscraper, snap cleanly to the nearest LIVE tall building within 7 units!
     if (!curBldg) {
       let snap = null;
+      let snapLive = null;
       let snapScore = -Infinity;
       forEachSectorBuilding(this.world.city, tx - 7, tx + 7, ty - 7, ty + 7, (b) => {
         if (b.blueprint && b.blueprint.kind === 'tree') return;
-        const d = Math.hypot(b.bounds.cx - tx, b.bounds.cy - ty);
-        if (d < 7 && b.bounds.maxZ - d * 0.8 > snapScore) {
-          snapScore = b.bounds.maxZ - d * 0.8;
+        const live = this.world.getLiveBuildingTop(b);
+        if (!live || live.alive < 2) return;
+        const d = Math.hypot(live.x - tx, live.y - ty);
+        if (d < 7 && live.z - d * 0.85 > snapScore) {
+          snapScore = live.z - d * 0.85;
           snap = b;
+          snapLive = live;
         }
       });
-      if (snap) curBldg = snap;
+      if (snap && snapLive) {
+        curBldg = snap;
+        liveStart = snapLive;
+      }
     }
 
-    if (curBldg) {
-      curX = curBldg.bounds.cx;
-      curY = curBldg.bounds.cy;
-      curZ = Math.max(1.8, curBldg.bounds.maxZ * 0.92);
+    if (curBldg && liveStart) {
+      curX = liveStart.x;
+      curY = liveStart.y;
+      curZ = Math.max(0.8, liveStart.z - 0.35);
       visited.add(curBldg.id);
     }
 
-    // Crisp dramatic sky-to-roof primary lightning bolt with 2 clean fork branches!
+    // Crisp dramatic sky-to-live-roof primary lightning bolt with 2 clean fork branches!
     const skyX = curX + (Math.random() - 0.5) * 4.5;
     const skyY = curY + (Math.random() - 0.5) * 4.5;
     const skyZ = curZ + 44;
@@ -2610,25 +2651,29 @@ export class WeaponSystem {
     const maxHops = 5;
     for (let hop = 1; hop < maxHops; hop++) {
       let best = null;
+      let bestLive = null;
       let bestScore = -Infinity;
       const searchR = 24;
       forEachSectorBuilding(this.world.city, curX - searchR, curX + searchR, curY - searchR, curY + searchR, (b) => {
         if (visited.has(b.id) || (b.blueprint && b.blueprint.kind === 'tree')) return;
-        const d = Math.hypot(b.bounds.cx - curX, b.bounds.cy - curY);
+        const live = this.world.getLiveBuildingTop(b);
+        if (!live || live.alive < 2) return;
+        const d = Math.hypot(live.x - curX, live.y - curY);
         if (d < 2.2 || d > searchR) return;
-        const heightBonus = b.bounds.maxZ * 1.45;
+        const heightBonus = live.z * 1.45;
         const metalBonus = b.volatile === 'power' ? 30 : b.blueprint && (b.blueprint.material === 'steel' || b.blueprint.material === 'glass') ? 9 : 0;
         const score = heightBonus + metalBonus - d * 1.1;
         if (score > bestScore) {
           bestScore = score;
           best = b;
+          bestLive = live;
         }
       });
-      if (!best) break;
+      if (!best || !bestLive) break;
       visited.add(best.id);
-      const nx = best.bounds.cx;
-      const ny = best.bounds.cy;
-      const nz = Math.max(1.5, best.bounds.maxZ * 0.78);
+      const nx = bestLive.x;
+      const ny = bestLive.y;
+      const nz = Math.max(0.8, bestLive.z - 0.35);
       const hopDist = Math.hypot(nx - curX, ny - curY, nz - curZ);
       const hopGeo = this._buildLightningPolyline(curX, curY, curZ, nx, ny, nz, 8, clamp(hopDist * 0.11, 0.8, 2.0), hop <= 2 ? 1 : 0);
       this.world.electricArcs.push({
