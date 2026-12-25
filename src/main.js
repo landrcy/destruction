@@ -13,7 +13,6 @@ const renderer = new IsoRenderer(canvas);
 
 let presetIndex = 0;
 let currentSeed = Math.floor(1000 + Math.random() * 9000);
-let includeTaipei101 = true;
 let panMode = false;
 let activeCategory = 'direct';
 let city = null;
@@ -37,16 +36,10 @@ let pinchStartZoom = 14;
 let minimapDragging = false;
 
 // DOM refs
-const elPreset = document.getElementById('city-preset');
-const elSeed = document.getElementById('city-seed');
-const elPercent = document.getElementById('stat-percent');
-const elDamage = document.getElementById('stat-damage');
-const elProgress = document.getElementById('stat-bar-fill');
 const elHint = document.getElementById('weapon-hint');
 const elC4Bar = document.getElementById('c4-actions');
 const elC4Count = document.getElementById('c4-count');
 const elPanBtn = document.getElementById('btn-pan');
-const el101Btn = document.getElementById('btn-101');
 const elTimeBtn = document.getElementById('btn-time');
 const elRewindBtn = document.getElementById('btn-rewind');
 const elRewindBadge = document.getElementById('rewind-badge');
@@ -108,28 +101,18 @@ function setPanMode(next) {
   }
 }
 
-function update101Button() {
-  if (!el101Btn) return;
-  el101Btn.classList.toggle('accent', includeTaipei101);
-  el101Btn.setAttribute('aria-pressed', includeTaipei101 ? 'true' : 'false');
-  el101Btn.textContent = includeTaipei101 ? '101 TOWER: ON' : '101 TOWER: OFF';
-}
-
 function loadCity(seed, presetIdx) {
   currentSeed = seed;
   presetIndex = presetIdx % CITY_PRESETS.length;
   const preset = CITY_PRESETS[presetIndex];
   stopRewindMode();
-  city = generateCity(currentSeed, preset.id, { taipei101: includeTaipei101 });
+  city = generateCity(currentSeed, preset.id, { taipei101: true });
   world = new DestructionWorld(city, audio);
   if (!weapons) {
     weapons = new WeaponSystem(world, camera, audio);
   } else {
     weapons.reset(world);
   }
-  elPreset.textContent = preset.label;
-  elSeed.textContent = `#${currentSeed}`;
-  update101Button();
   updateHUD(true);
 }
 
@@ -422,16 +405,6 @@ function updateHUD(force = false) {
   if (!force && now - lastHudTick < 55) return;
   lastHudTick = now;
 
-  const pct = world.getDestructionPercent();
-  elPercent.textContent = `${pct.toFixed(pct > 0 && pct < 1 ? 1 : 0)}%`;
-  if (force || Math.abs(world.damageValue - displayDamage) < 1000) {
-    displayDamage = world.damageValue;
-  } else {
-    displayDamage += (world.damageValue - displayDamage) * 0.34;
-  }
-  elDamage.textContent = formatMoney(displayDamage);
-  elProgress.style.width = `${pct.toFixed(1)}%`;
-
   if (elToast && world.eventBanner) {
     const ev = world.eventBanner;
     const age = now - ev.time;
@@ -491,14 +464,6 @@ function cycleTimeScale() {
 if (elPanBtn) {
   elPanBtn.addEventListener('click', () => {
     setPanMode(!panMode);
-  });
-}
-
-if (el101Btn) {
-  el101Btn.addEventListener('click', () => {
-    audio.unlock();
-    includeTaipei101 = !includeTaipei101;
-    loadCity(currentSeed, presetIndex);
   });
 }
 
@@ -723,10 +688,6 @@ window.addEventListener('keydown', (e) => {
     selectWeapon(weaponMatch.id);
   } else if (k === 'h') {
     setPanMode(!panMode);
-  } else if (k === 'b') {
-    audio.unlock();
-    includeTaipei101 = !includeTaipei101;
-    loadCity(currentSeed, presetIndex);
   } else if (k === 'q') {
     camera.rotateStep(-1);
   } else if (k === 'e') {

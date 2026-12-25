@@ -2027,44 +2027,173 @@ export class IsoRenderer {
     }
   }
 
+  // Sculptural minimalist Paper/Ink mushroom cloud (flared ground skirt + continuous curved stem + Wilson ring + domed billowing cap!)
   _drawMushroomsOverlay(ctx, weapons, camera, theme) {
     for (const m of weapons.mushrooms) {
       const t = clamp(m.age / m.duration, 0, 1);
-      const rise = clamp(m.age / 2.2, 0, 1);
-      const fade = t > 0.6 ? clamp(1 - (t - 0.6) / 0.4, 0, 1) : 1;
-      const stemH = 2.6 + rise * 16.0;
-      const capR = (2.5 + rise * 5.2) * (0.85 + t * 0.25);
+      const rise = 1 - Math.pow(1 - clamp(m.age / 2.4, 0, 1), 2.2);
+      const fade = t > 0.62 ? clamp(1 - (t - 0.62) / 0.38, 0, 1) : 1;
+      const stemH = 2.5 + rise * 17.5;
+      const zoomScale = camera.zoom * 0.56;
+      const capR = (3.4 + rise * 5.8) * (0.9 + t * 0.24) * zoomScale;
+      const capH = capR * 0.62;
+      const stemBaseW = (1.6 + rise * 1.4) * zoomScale;
+      const stemMidW = (0.72 + rise * 0.55) * zoomScale;
+      const stemTopW = (1.05 + rise * 0.85) * zoomScale;
+
+      const pBase = camera.project(m.x, m.y, 0.2);
+      const pTop = camera.project(m.x, m.y, stemH);
+      const pMidY = pBase.y + (pTop.y - pBase.y) * 0.52;
+      const bx = pBase.x;
+      const by = pBase.y;
+      const cy = pTop.y;
+      const earlyGlow = clamp(1 - m.age / 1.5, 0, 1);
+      const bodyFill = earlyGlow > 0.45 ? theme.fireFill : theme.smokeFill;
+      const shadeFill = this.themeName === 'light' ? 'rgba(22, 23, 26, 0.12)' : 'rgba(0, 0, 0, 0.34)';
 
       ctx.save();
-      ctx.globalAlpha = fade * 0.9;
+      ctx.globalAlpha = fade * 0.94;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
 
-      for (let s = 0; s < 5; s++) {
-        const z = 1.0 + (s / 5) * stemH;
-        const pt = camera.project(m.x, m.y, z);
-        const r = (1.0 + (s === 0 ? 0.7 : 0)) * camera.zoom * 0.55;
-        ctx.fillStyle = theme.smokeFill;
+      // 1. Wide low ground-surge base skirt hugging ground zero
+      const skirtW = capR * (0.72 + rise * 0.25);
+      const skirtH = skirtW * 0.26;
+      ctx.fillStyle = theme.smokeFill;
+      ctx.strokeStyle = theme.ink;
+      ctx.lineWidth = 1.45;
+      ctx.beginPath();
+      ctx.ellipse(bx, by, skirtW, skirtH, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // 2. Continuous smoothly-tapered hourglass stem rising cleanly into cap underside
+      ctx.fillStyle = bodyFill;
+      ctx.strokeStyle = theme.ink;
+      ctx.lineWidth = 1.65;
+      ctx.beginPath();
+      ctx.moveTo(bx - stemBaseW, by);
+      ctx.bezierCurveTo(
+        bx - stemBaseW * 0.58, by - (by - cy) * 0.28,
+        bx - stemMidW, pMidY,
+        bx - stemTopW, cy + capH * 0.16
+      );
+      ctx.lineTo(bx + stemTopW, cy + capH * 0.16);
+      ctx.bezierCurveTo(
+        bx + stemMidW, pMidY,
+        bx + stemBaseW * 0.58, by - (by - cy) * 0.28,
+        bx + stemBaseW, by
+      );
+      ctx.closePath();
+      ctx.fill();
+
+      // Subtle architectural right-side shadow along stem
+      ctx.fillStyle = shadeFill;
+      ctx.beginPath();
+      ctx.moveTo(bx, cy + capH * 0.16);
+      ctx.lineTo(bx + stemTopW, cy + capH * 0.16);
+      ctx.bezierCurveTo(
+        bx + stemMidW, pMidY,
+        bx + stemBaseW * 0.58, by - (by - cy) * 0.28,
+        bx + stemBaseW, by
+      );
+      ctx.lineTo(bx + stemBaseW * 0.12, by);
+      ctx.closePath();
+      ctx.fill();
+
+      // Crisp left & right ink contour edges on stem
+      ctx.beginPath();
+      ctx.moveTo(bx - stemBaseW, by);
+      ctx.bezierCurveTo(
+        bx - stemBaseW * 0.58, by - (by - cy) * 0.28,
+        bx - stemMidW, pMidY,
+        bx - stemTopW, cy + capH * 0.16
+      );
+      ctx.moveTo(bx + stemBaseW, by);
+      ctx.bezierCurveTo(
+        bx + stemBaseW * 0.58, by - (by - cy) * 0.28,
+        bx + stemMidW, pMidY,
+        bx + stemTopW, cy + capH * 0.16
+      );
+      ctx.stroke();
+
+      // 3. Single crisp thin Wilson condensation collar ring around mid-upper stem
+      if (rise > 0.25) {
+        const ringY = by + (cy - by) * 0.64;
+        const ringR = stemTopW * 2.15;
         ctx.strokeStyle = theme.ink;
+        ctx.fillStyle = theme.smokeFill;
         ctx.lineWidth = 1.25;
         ctx.beginPath();
-        ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+        ctx.ellipse(bx, ringY, ringR, ringR * 0.26, 0, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
       }
 
-      const capPt = camera.project(m.x, m.y, stemH);
-      const pxCap = capR * camera.zoom * 0.52;
-      ctx.fillStyle = m.age < 1.2 ? theme.fireFill : theme.smokeFill;
+      // 4. Sculptural billowing domed mushroom cap (continuous multi-lobe cloud silhouette!)
+      const traceCap = () => {
+        ctx.beginPath();
+        ctx.moveTo(bx - capR * 0.78, cy + capH * 0.16);
+        // Left curling underside lobe -> upper-left shoulder
+        ctx.bezierCurveTo(
+          bx - capR * 1.15, cy + capH * 0.12,
+          bx - capR * 1.12, cy - capH * 0.52,
+          bx - capR * 0.68, cy - capH * 0.78
+        );
+        // Tall rounded central crown dome
+        ctx.bezierCurveTo(
+          bx - capR * 0.44, cy - capH * 1.24,
+          bx + capR * 0.44, cy - capH * 1.24,
+          bx + capR * 0.68, cy - capH * 0.78
+        );
+        // Upper-right shoulder -> right curling underside lobe
+        ctx.bezierCurveTo(
+          bx + capR * 1.12, cy - capH * 0.52,
+          bx + capR * 1.15, cy + capH * 0.12,
+          bx + capR * 0.78, cy + capH * 0.16
+        );
+        // Tucked flat-curved underside belly curving neatly into stem neck
+        ctx.bezierCurveTo(
+          bx + capR * 0.44, cy + capH * 0.34,
+          bx - capR * 0.44, cy + capH * 0.34,
+          bx - capR * 0.78, cy + capH * 0.16
+        );
+        ctx.closePath();
+      };
+
+      ctx.fillStyle = bodyFill;
       ctx.strokeStyle = theme.ink;
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.ellipse(capPt.x, capPt.y, pxCap, pxCap * 0.52, 0, 0, Math.PI * 2);
+      ctx.lineWidth = 1.85;
+      traceCap();
       ctx.fill();
+
+      // Soft architectural underside shading inside cap belly (gives crisp 3D volume!)
+      ctx.save();
+      traceCap();
+      ctx.clip();
+      ctx.fillStyle = shadeFill;
+      ctx.beginPath();
+      ctx.ellipse(bx, cy + capH * 0.24, capR * 0.98, capH * 0.36, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Subtle early vermilion inner-ember glow at cap core during first 1.2s
+      if (earlyGlow > 0.05) {
+        ctx.globalAlpha = fade * earlyGlow * 0.55;
+        ctx.fillStyle = theme.vermilion;
+        ctx.beginPath();
+        ctx.ellipse(bx, cy - capH * 0.12, capR * 0.58, capH * 0.38, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // Re-stroke the FULL domed mushroom cap silhouette cleanly on top!
+      traceCap();
       ctx.stroke();
 
-      ctx.strokeStyle = m.age < 1.5 ? theme.vermilion : theme.inkSoft;
-      ctx.lineWidth = 1.2;
+      // Subtle minimalist inner cloud-billow contour arc
+      ctx.globalAlpha = fade * 0.32;
+      ctx.lineWidth = 1.15;
       ctx.beginPath();
-      ctx.ellipse(capPt.x, capPt.y + pxCap * 0.28, pxCap * 0.72, pxCap * 0.22, 0, 0, Math.PI * 2);
+      ctx.arc(bx, cy - capH * 0.35, capR * 0.52, Math.PI * 1.12, Math.PI * 1.88);
       ctx.stroke();
 
       ctx.restore();
@@ -2234,7 +2363,7 @@ export class IsoRenderer {
     ctx.restore();
   }
 
-  // Anti-Gravity Dome & Hyper-G Slam vertical ring columns for Gravity Bombs!
+  // Clean Minimalist Gravity Bomb (single crisp ground ring + subtle lift wash + one calm rising ring!)
   _drawGravityBombs(ctx, weapons, camera, theme) {
     if (!weapons.gravBombs || weapons.gravBombs.length === 0) return;
 
@@ -2245,82 +2374,42 @@ export class IsoRenderer {
 
       if (g.age < g.holdDur) {
         const isHold = g.age >= g.liftDur;
+        const liftT = clamp(g.age / Math.max(0.1, g.liftDur), 0, 1);
         const holdT = isHold ? clamp((g.age - g.liftDur) / Math.max(0.05, g.holdDur - g.liftDur), 0, 1) : 0;
-        const ringScale = isHold ? 1 - holdT * 0.35 : 1.0;
+        const ringR = rad * (isHold ? 1 - holdT * 0.2 : 1.0);
 
-        // Ground boundary ring + pulsing core
-        ctx.strokeStyle = theme.violet;
-        ctx.lineWidth = isHold ? 2.4 : 1.7;
-        ctx.globalAlpha = isHold ? 0.95 : 0.78;
-        ctx.setLineDash(isHold ? [] : [6, 4]);
-        this._strokeIsoCircle(ctx, camera, g.x, g.y, 0.08, rad * ringScale, 32);
-        ctx.setLineDash([]);
-
-        // 4 rising concentric anti-gravity elevation rings sweeping straight up!
-        for (let rIdx = 0; rIdx < 4; rIdx++) {
-          const phase = ((this.time * 1.15 + rIdx * 0.25) % 1);
-          const z = isHold ? 4 + rIdx * 4.5 : phase * 20;
-          const alpha = isHold ? 0.55 + holdT * 0.35 : Math.sin(phase * Math.PI) * 0.72;
-          ctx.globalAlpha = alpha;
-          ctx.strokeStyle = rIdx % 2 === 0 ? theme.violet : theme.ink;
-          ctx.lineWidth = isHold ? 1.8 : 1.3;
-          this._strokeIsoCircle(ctx, camera, g.x, g.y, z, rad * ringScale * (0.94 - z * 0.01), 26);
-        }
-
-        // 4 crisp vertical lift guide lines with upward chevrons
-        ctx.globalAlpha = isHold ? 0.8 : 0.55;
-        ctx.strokeStyle = theme.violet;
-        ctx.lineWidth = 1.25;
-        for (let k = 0; k < 4; k++) {
-          const a = (k / 4) * Math.PI * 2 + this.time * 0.45;
-          const gx = g.x + Math.cos(a) * rad * ringScale * 0.82;
-          const gy = g.y + Math.sin(a) * rad * ringScale * 0.82;
-          const pBot = camera.project(gx, gy, 0.2);
-          const pTop = camera.project(gx, gy, 18);
-          ctx.beginPath();
-          ctx.moveTo(pBot.x, pBot.y);
-          ctx.lineTo(pTop.x, pTop.y);
-          ctx.stroke();
-
-          // Rising upward chevron arrow
-          const arrowFrac = (this.time * 1.4 + k * 0.25) % 1;
-          const ax = pBot.x + (pTop.x - pBot.x) * arrowFrac;
-          const ay = pBot.y + (pTop.y - pBot.y) * arrowFrac;
-          ctx.beginPath();
-          ctx.moveTo(ax - 4.5, ay + 4.5);
-          ctx.lineTo(ax, ay - 3);
-          ctx.lineTo(ax + 4.5, ay + 4.5);
-          ctx.stroke();
-        }
-
-        // Floating violet gravity core node at ground center
-        const cPt = camera.project(g.x, g.y, 1.0 + Math.sin(this.time * 9) * 0.35);
-        ctx.globalAlpha = 0.95;
-        ctx.fillStyle = theme.ink;
-        ctx.strokeStyle = theme.violet;
-        ctx.lineWidth = 2.0;
+        // Subtle pale-violet ground disc wash
         ctx.beginPath();
-        ctx.arc(cPt.x, cPt.y, isHold ? 8.5 + holdT * 3 : 6.5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      } else {
-        // Phase 3: Crisp downward Hyper-G slam streaks!
-        const slamT = clamp((g.age - g.holdDur) / Math.max(0.1, g.endDur - g.holdDur), 0, 1);
-        const alpha = 1 - slamT;
-        ctx.globalAlpha = alpha * 0.9;
-        ctx.strokeStyle = theme.violet;
-        ctx.lineWidth = 2.6 * alpha;
-        for (let k = 0; k < 8; k++) {
-          const a = (k / 8) * Math.PI * 2;
-          const gx = g.x + Math.cos(a) * rad * 0.72;
-          const gy = g.y + Math.sin(a) * rad * 0.72;
-          const pHi = camera.project(gx, gy, 22 * (1 - slamT * 0.75));
-          const pLo = camera.project(gx, gy, 0.2);
-          ctx.beginPath();
-          ctx.moveTo(pHi.x, pHi.y);
-          ctx.lineTo(pLo.x, pLo.y);
-          ctx.stroke();
+        for (let s = 0; s <= 28; s++) {
+          const a = (s / 28) * Math.PI * 2;
+          camera.proj(g.x + Math.cos(a) * ringR, g.y + Math.sin(a) * ringR, 0.05);
+          if (s === 0) ctx.moveTo(camera.px, camera.py);
+          else ctx.lineTo(camera.px, camera.py);
         }
+        ctx.closePath();
+        ctx.globalAlpha = isHold ? 0.14 : 0.08;
+        ctx.fillStyle = theme.violet;
+        ctx.fill();
+
+        // Single clean ground perimeter circle
+        ctx.globalAlpha = isHold ? 0.85 : 0.65;
+        ctx.strokeStyle = theme.violet;
+        ctx.lineWidth = isHold ? 2.0 : 1.5;
+        ctx.stroke();
+
+        // Single clean rising elevation ring gliding calmly to apex
+        const elevZ = isHold ? 13.5 : liftT * 13.5;
+        ctx.globalAlpha = isHold ? 0.72 : 0.55;
+        ctx.strokeStyle = theme.violet;
+        ctx.lineWidth = 1.4;
+        this._strokeIsoCircle(ctx, camera, g.x, g.y, elevZ, ringR * 0.88, 28);
+      } else {
+        // Phase 3: Single crisp violet slam shock ring on the ground
+        const slamT = clamp((g.age - g.holdDur) / Math.max(0.1, g.endDur - g.holdDur), 0, 1);
+        ctx.globalAlpha = (1 - slamT) * 0.85;
+        ctx.strokeStyle = theme.violet;
+        ctx.lineWidth = 2.4 * (1 - slamT * 0.5);
+        this._strokeIsoCircle(ctx, camera, g.x, g.y, 0.08, rad * (0.75 + slamT * 0.5), 28);
       }
     }
     ctx.restore();
@@ -2680,6 +2769,17 @@ export class IsoRenderer {
       ctx.setLineDash([]);
     }
 
+    // Expanding ground suction ring while holding Implosion Bomb to charge a bigger pull & burst!
+    if (weapons.aiming && w.id === 'implosion') {
+      const chargeScale = clamp(1.0 + (weapons.aimHoldTime || 0) * 0.72, 1.0, 2.2);
+      const chargeR = 10.5 * chargeScale;
+      ctx.strokeStyle = theme.ink;
+      ctx.lineWidth = 1.8;
+      ctx.globalAlpha = 0.75;
+      this._strokeIsoCircle(ctx, camera, target.x, target.y, 0.08, chargeR, 30);
+      ctx.globalAlpha = 1;
+    }
+
     // Crisp minimalist targeting reticle
     const pt = camera.project(target.x, target.y, target.z);
     const activeAccent = weapons.aiming || w.id === 'nuke' || w.id === 'laser' || w.id === 'c4' || w.id === 'railgun' || w.id === 'tether' || w.id === 'fault' || w.id === 'ice' || w.id === 'gravbomb' || w.id === 'lightning' || w.id === 'lasergrid' || w.id === 'implosion';
@@ -2856,112 +2956,288 @@ export class IsoRenderer {
   }
 
   // Jagged High-Voltage Lightning & Substation Chain Arcs!
+  // Crisp Non-Glitchy Forked Lightning & Substation Chain Arcs (precomputed bolt geometry + clean double-flicker restrike!)
   _drawElectricArcs(ctx, world, camera, theme) {
     if (!world.electricArcs || world.electricArcs.length === 0) return;
     ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
     for (let i = 0; i < world.electricArcs.length; i++) {
       const a = world.electricArcs[i];
       if (a.age < 0) continue;
-      const alpha = clamp(1 - a.age / a.duration, 0, 1);
-      if (alpha <= 0.02) continue;
+      const u = clamp(a.age / a.duration, 0, 1);
+      if (u >= 1) continue;
 
-      const segs = 7;
-      const pts = [];
-      for (let s = 0; s <= segs; s++) {
-        const t = s / segs;
-        const j = s === 0 || s === segs ? 0 : (Math.sin(s * 19.3 + i * 7.1 + Math.floor(this.time * 40)) * 1.15);
-        const j2 = s === 0 || s === segs ? 0 : (Math.cos(s * 13.7 + i * 5.3 + Math.floor(this.time * 40)) * 1.15);
-        const wx = a.x0 + (a.x1 - a.x0) * t + j;
-        const wy = a.y0 + (a.y1 - a.y0) * t + j2;
-        const wz = a.z0 + (a.z1 - a.z0) * t + (s === 0 || s === segs ? 0 : j * 0.5);
-        pts.push(camera.project(wx, wy, wz));
+      // Realistic double-flash restrike envelope (bright strike -> brief dip -> crisp restrike -> clean fade; ZERO glitch jitter!)
+      const env = u < 0.16 ? 1.0 : u < 0.28 ? 0.52 : u < 0.44 ? 0.96 : Math.pow(1 - (u - 0.44) / 0.56, 1.35);
+      if (env <= 0.02) continue;
+
+      // Use precomputed deterministic 3D bolt vertices (or deterministic fallback for substation arcs)
+      let pts = a.pts;
+      if (!pts || pts.length < 2) {
+        pts = [];
+        const segs = 6;
+        const seed = Math.round((a.x0 * 31 + a.y0 * 17 + a.x1 * 13) * 10);
+        for (let s = 0; s <= segs; s++) {
+          const t = s / segs;
+          const j = s === 0 || s === segs ? 0 : Math.sin(s * 9.7 + seed) * 0.75 * Math.sin(t * Math.PI);
+          const j2 = s === 0 || s === segs ? 0 : Math.cos(s * 7.3 + seed) * 0.75 * Math.sin(t * Math.PI);
+          pts.push({
+            x: a.x0 + (a.x1 - a.x0) * t + j,
+            y: a.y0 + (a.y1 - a.y0) * t + j2,
+            z: Math.max(0.2, a.z0 + (a.z1 - a.z0) * t),
+          });
+        }
       }
 
-      // Outer cyan lightning aura
-      ctx.globalAlpha = alpha * 0.9;
-      ctx.strokeStyle = theme.ice;
-      ctx.lineWidth = 4.6 * alpha;
-      ctx.beginPath();
+      const projPts = new Array(pts.length);
       for (let s = 0; s < pts.length; s++) {
-        if (s === 0) ctx.moveTo(pts[s].x, pts[s].y);
-        else ctx.lineTo(pts[s].x, pts[s].y);
+        projPts[s] = camera.project(pts[s].x, pts[s].y, pts[s].z);
       }
+
+      const baseW = a.isPrimary ? 5.2 : 3.4;
+
+      const tracePoly = (list) => {
+        ctx.beginPath();
+        for (let s = 0; s < list.length; s++) {
+          if (s === 0) ctx.moveTo(list[s].x, list[s].y);
+          else ctx.lineTo(list[s].x, list[s].y);
+        }
+      };
+
+      // 1. Crisp dark-ink outline behind bolt so lightning pops cleanly on light Paper background!
+      ctx.globalAlpha = env * 0.45;
+      ctx.strokeStyle = theme.ink;
+      ctx.lineWidth = (baseW + 2.2) * (0.65 + env * 0.35);
+      tracePoly(projPts);
       ctx.stroke();
 
-      // White-hot jagged bolt core
-      ctx.globalAlpha = alpha;
+      // 2. Electric cyan bolt sheath
+      ctx.globalAlpha = env * 0.92;
+      ctx.strokeStyle = theme.ice;
+      ctx.lineWidth = baseW * (0.6 + env * 0.4);
+      ctx.stroke();
+
+      // 3. Pure white-hot lightning core
+      ctx.globalAlpha = env;
       ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.8 * alpha;
+      ctx.lineWidth = Math.max(1.2, baseW * 0.42 * env);
+      ctx.stroke();
+
+      // 4. Crisp tapered fork branches (deterministic, no teleporting!)
+      if (a.branches && a.branches.length > 0) {
+        for (let b = 0; b < a.branches.length; b++) {
+          const br = a.branches[b];
+          const bProj = new Array(br.length);
+          for (let s = 0; s < br.length; s++) {
+            bProj[s] = camera.project(br[s].x, br[s].y, br[s].z);
+          }
+          ctx.globalAlpha = env * 0.72;
+          ctx.strokeStyle = theme.ice;
+          ctx.lineWidth = 2.0 * env;
+          tracePoly(bProj);
+          ctx.stroke();
+
+          ctx.globalAlpha = env * 0.9;
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 0.95 * env;
+          ctx.stroke();
+        }
+      }
+
+      // 5. Crisp 4-point architectural strike flash diamond right at the target contact point!
+      const hitPt = projPts[projPts.length - 1];
+      const flashR = (a.isPrimary ? 15 : 10) * env;
+      ctx.globalAlpha = env * 0.95;
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = theme.ice;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(hitPt.x, hitPt.y - flashR);
+      ctx.lineTo(hitPt.x + flashR * 0.28, hitPt.y - flashR * 0.28);
+      ctx.lineTo(hitPt.x + flashR, hitPt.y);
+      ctx.lineTo(hitPt.x + flashR * 0.28, hitPt.y + flashR * 0.28);
+      ctx.lineTo(hitPt.x, hitPt.y + flashR);
+      ctx.lineTo(hitPt.x - flashR * 0.28, hitPt.y + flashR * 0.28);
+      ctx.lineTo(hitPt.x - flashR, hitPt.y);
+      ctx.lineTo(hitPt.x - flashR * 0.28, hitPt.y - flashR * 0.28);
+      ctx.closePath();
+      ctx.fill();
       ctx.stroke();
     }
     ctx.restore();
   }
 
-  // Towering Minimalist Contour-Ring Tornado Cyclone Funnel!
+  // Sculptural Minimalist Paper/Ink Tornado Funnel Cloud (continuous S-curved tapered cone + helical wind ribbons + ground debris collar!)
   _drawTornadoes(ctx, weapons, camera, theme) {
     if (!weapons.tornadoes || weapons.tornadoes.length === 0) return;
     ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+
+    const zoomPx = camera.zoom * 0.62;
+    const isLight = this.themeName === 'light';
+    const bodyFill = isLight ? 'rgba(232, 229, 221, 0.78)' : 'rgba(34, 39, 48, 0.8)';
+    const shadeFill = isLight ? 'rgba(22, 23, 26, 0.14)' : 'rgba(0, 0, 0, 0.34)';
+
     for (let i = 0; i < weapons.tornadoes.length; i++) {
       const tw = weapons.tornadoes[i];
       const u = clamp(tw.age / tw.duration, 0, 1);
-      const fade = u > 0.85 ? (1 - u) / 0.15 : clamp(tw.age / 0.3, 0, 1);
-      const rings = 14;
+      const fade = u > 0.85 ? (1 - u) / 0.15 : clamp(tw.age / 0.35, 0, 1);
+      if (fade <= 0.02) continue;
 
-      for (let k = 0; k < rings; k++) {
-        const f = k / (rings - 1);
-        const z = 0.4 + f * 22.0;
-        const r = (1.6 + f * f * 5.4) * fade;
-        const wobX = Math.sin(tw.spin * 0.7 + f * 4.5) * (0.5 + f * 1.8);
-        const wobY = Math.cos(tw.spin * 0.65 + f * 4.2) * (0.5 + f * 1.8);
+      const steps = 16;
+      const leftPts = new Array(steps + 1);
+      const rightPts = new Array(steps + 1);
+      const centerPts = new Array(steps + 1);
+      const radiiPx = new Array(steps + 1);
 
-        ctx.globalAlpha = fade * (0.28 + (1 - f * 0.45) * 0.55);
-        ctx.strokeStyle = k % 4 === 0 ? theme.vermilion : theme.ink;
-        ctx.lineWidth = k % 4 === 0 ? 1.8 : 1.15;
-        this._strokeIsoCircle(ctx, camera, tw.x + wobX, tw.y + wobY, z, r, 22);
+      for (let s = 0; s <= steps; s++) {
+        const f = s / steps; // 0 = ground tip, 1 = wide upper wall-cloud funnel mouth
+        const z = 0.15 + f * 24.5;
+        // Graceful S-curve tornado sway (tight at ground, gentle sweeping curve aloft)
+        const swayAmp = Math.sin(f * Math.PI * 0.85) * (0.9 + f * 1.4);
+        const wobX = Math.sin(tw.spin * 0.42 + f * 3.1) * swayAmp;
+        const wobY = Math.cos(tw.spin * 0.38 + f * 2.8) * swayAmp;
+        const p = camera.project(tw.x + wobX, tw.y + wobY, z);
+        // Classic tornado horn profile: tight ground tip flaring gracefully into wide storm funnel top!
+        const worldR = (0.72 + Math.pow(f, 1.85) * 6.4) * fade;
+        const rPx = worldR * zoomPx;
+        centerPts[s] = p;
+        radiiPx[s] = rPx;
+        leftPts[s] = { x: p.x - rPx, y: p.y };
+        rightPts[s] = { x: p.x + rPx, y: p.y };
+      }
+
+      // 1. Swirling ground dust vortex collar hugging the street touchpoint
+      const basePt = centerPts[0];
+      const baseW = (2.8 + Math.sin(tw.spin * 1.3) * 0.35) * zoomPx * fade;
+      ctx.globalAlpha = fade * 0.72;
+      ctx.fillStyle = theme.smokeFill;
+      ctx.strokeStyle = theme.ink;
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.ellipse(basePt.x, basePt.y + 1, baseW, baseW * 0.36, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // 2. Continuous volumetric tapered funnel body silhouette
+      ctx.globalAlpha = fade * 0.92;
+      ctx.fillStyle = bodyFill;
+      ctx.beginPath();
+      ctx.moveTo(leftPts[0].x, leftPts[0].y);
+      for (let s = 1; s <= steps; s++) ctx.lineTo(leftPts[s].x, leftPts[s].y);
+      // Curved upper wall-cloud crown cap
+      const topC = centerPts[steps];
+      const topR = radiiPx[steps];
+      ctx.quadraticCurveTo(topC.x, topC.y - topR * 0.42, rightPts[steps].x, rightPts[steps].y);
+      for (let s = steps - 1; s >= 0; s--) ctx.lineTo(rightPts[s].x, rightPts[s].y);
+      ctx.closePath();
+      ctx.fill();
+
+      // Subtle right-side cylindrical shading along the curved funnel
+      ctx.fillStyle = shadeFill;
+      ctx.beginPath();
+      ctx.moveTo(centerPts[0].x, centerPts[0].y);
+      for (let s = 1; s <= steps; s++) {
+        ctx.lineTo(centerPts[s].x + radiiPx[s] * 0.14, centerPts[s].y);
+      }
+      ctx.lineTo(rightPts[steps].x, rightPts[steps].y);
+      for (let s = steps - 1; s >= 0; s--) ctx.lineTo(rightPts[s].x, rightPts[s].y);
+      ctx.closePath();
+      ctx.fill();
+
+      // Crisp left & right ink outer funnel contours
+      ctx.strokeStyle = theme.ink;
+      ctx.lineWidth = 1.65;
+      ctx.beginPath();
+      ctx.moveTo(leftPts[0].x, leftPts[0].y);
+      for (let s = 1; s <= steps; s++) ctx.lineTo(leftPts[s].x, leftPts[s].y);
+      ctx.moveTo(rightPts[0].x, rightPts[0].y);
+      for (let s = 1; s <= steps; s++) ctx.lineTo(rightPts[s].x, rightPts[s].y);
+      ctx.stroke();
+
+      // Sculpted storm-cloud crown ellipse at the funnel mouth
+      ctx.fillStyle = theme.smokeFill;
+      ctx.lineWidth = 1.45;
+      ctx.beginPath();
+      ctx.ellipse(topC.x, topC.y, topR * 1.06, topR * 0.34, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // 3. Diagonal helical wind-ribbons spiraling smoothly UP the front face of the funnel (NOT flat hoops!)
+      const ribbons = 5;
+      for (let r = 0; r < ribbons; r++) {
+        const phase = ((tw.spin * 0.36 + r / ribbons) % 1);
+        const fStart = clamp(phase * 0.84, 0.03, 0.85);
+        const fEnd = clamp(fStart + 0.16, 0.1, 0.96);
+        const ribbonSteps = 10;
+        ctx.globalAlpha = fade * (0.35 + (1 - fStart * 0.35) * 0.5);
+        ctx.strokeStyle = theme.ink;
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        for (let k = 0; k <= ribbonSteps; k++) {
+          const t = k / ribbonSteps;
+          const f = fStart + (fEnd - fStart) * t;
+          const idxF = f * steps;
+          const idx0 = Math.min(steps - 1, Math.floor(idxF));
+          const frac = idxF - idx0;
+          const cx = centerPts[idx0].x + (centerPts[idx0 + 1].x - centerPts[idx0].x) * frac;
+          const cy = centerPts[idx0].y + (centerPts[idx0 + 1].y - centerPts[idx0].y) * frac;
+          const rr = radiiPx[idx0] + (radiiPx[idx0 + 1] - radiiPx[idx0]) * frac;
+          // Sweep from left wall across front face to right wall, rising diagonally!
+          const ang = -Math.PI * 0.92 + t * Math.PI * 0.84;
+          const px = cx + Math.cos(ang) * rr * 0.96;
+          const py = cy + Math.sin(ang) * rr * 0.24;
+          if (k === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+      }
+
+      // 4. Tiny minimalist architectural wind-debris specks whipping around the funnel wall
+      ctx.fillStyle = theme.ink;
+      ctx.globalAlpha = fade * 0.78;
+      for (let d = 0; d < 10; d++) {
+        const df = ((tw.spin * 0.18 + d * 0.1) % 0.92) + 0.04;
+        const idx = Math.min(steps, Math.round(df * steps));
+        const ang = tw.spin * 1.9 + d * 2.1;
+        const px = centerPts[idx].x + Math.cos(ang) * radiiPx[idx] * 1.18;
+        const py = centerPts[idx].y + Math.sin(ang) * radiiPx[idx] * 0.34;
+        const sz = 2.0 + (d % 3) * 0.9;
+        ctx.fillRect(px - sz * 0.5, py - sz * 0.5, sz, sz);
       }
     }
     ctx.restore();
   }
 
-  // Black-Hole Implosion Core collapsing inward -> exploding outward!
+  // Clean Minimalist Black-Hole Implosion Core (grows with charge & absorbed mass -> blasts 2x shrapnel outward!)
   _drawImplosions(ctx, weapons, camera, theme) {
     if (!weapons.implosions || weapons.implosions.length === 0) return;
     ctx.save();
     for (let i = 0; i < weapons.implosions.length; i++) {
       const imp = weapons.implosions[i];
       const pt = camera.project(imp.x, imp.y, imp.z);
+      const charge = imp.chargeScale || 1.0;
+      const massGrowth = clamp((imp.absorbedMass || 0) / 90, 0, 1.0);
 
       if (imp.age < imp.suckDur) {
         const u = clamp(imp.age / imp.suckDur, 0, 1);
         const invR = imp.radius * (1 - u * 0.82);
 
-        // Contracting vacuum ring
-        ctx.globalAlpha = 0.85;
+        // Single clean contracting vacuum perimeter ring
+        ctx.globalAlpha = 0.8;
         ctx.strokeStyle = theme.ink;
-        ctx.lineWidth = 2.0;
-        ctx.setLineDash([5, 4]);
+        ctx.lineWidth = 1.8;
         this._strokeIsoCircle(ctx, camera, imp.x, imp.y, 0.12, invR, 30);
-        ctx.setLineDash([]);
 
-        // 8 inward suction vector rays
-        ctx.strokeStyle = theme.vermilion;
-        ctx.lineWidth = 1.4;
-        for (let k = 0; k < 8; k++) {
-          const ang = (k / 8) * Math.PI * 2 + this.time * 2.2;
-          const rOut = 28 + (1 - u) * 65;
-          const rIn = 10 + u * 8;
-          ctx.beginPath();
-          ctx.moveTo(pt.x + Math.cos(ang) * rOut, pt.y + Math.sin(ang) * rOut * 0.65);
-          ctx.lineTo(pt.x + Math.cos(ang) * rIn, pt.y + Math.sin(ang) * rIn * 0.65);
-          ctx.stroke();
-        }
-
-        // Dense growing pitch-black crushed core
-        const coreR = (8 + u * 16) * clamp(camera.zoom / 12, 0.7, 1.4);
+        // Dense growing pitch-black crushed core scaled by charge + absorbed mass
+        const coreR = (8 + u * 16) * (0.85 + charge * 0.25 + massGrowth * 0.35) * clamp(camera.zoom / 12, 0.7, 1.4);
         ctx.globalAlpha = 0.96;
         ctx.fillStyle = '#090a0d';
         ctx.strokeStyle = theme.vermilion;
-        ctx.lineWidth = 2.2;
+        ctx.lineWidth = 2.0;
         ctx.beginPath();
         ctx.arc(pt.x, pt.y, coreR, 0, Math.PI * 2);
         ctx.fill();
@@ -2970,9 +3246,9 @@ export class IsoRenderer {
         const bU = clamp((imp.age - imp.suckDur) / Math.max(0.08, imp.endDur - imp.suckDur), 0, 1);
         ctx.globalAlpha = (1 - bU) * 0.9;
         ctx.strokeStyle = theme.ink;
-        ctx.lineWidth = 4.5 * (1 - bU);
+        ctx.lineWidth = 4.2 * (1 - bU);
         ctx.beginPath();
-        ctx.arc(pt.x, pt.y, (14 + bU * 110) * clamp(camera.zoom / 12, 0.7, 1.4), 0, Math.PI * 2);
+        ctx.arc(pt.x, pt.y, (16 + bU * 125 * charge) * clamp(camera.zoom / 12, 0.7, 1.4), 0, Math.PI * 2);
         ctx.stroke();
       }
     }

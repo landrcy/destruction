@@ -226,7 +226,7 @@ export const WEAPONS = [
     category: 'exotic',
     key: '',
     name: 'Implosion',
-    hint: 'Hold to aim block, release to crush an entire district inward into one core then BURST!',
+    hint: 'Hold longer to charge a bigger core — sucks everything inward then blasts 2× shrapnel outward!',
     mode: 'aim-point',
     radius: 10.5,
   },
@@ -269,6 +269,7 @@ export class WeaponSystem {
     this.aiming = false;
     this.aimStart = null;
     this.aimCurrent = null;
+    this.aimHoldTime = 0;
   }
 
   reset(world) {
@@ -425,6 +426,7 @@ export class WeaponSystem {
     }
 
     this.aiming = true;
+    this.aimHoldTime = 0;
     this.aimStart = { ...hit };
     this.aimCurrent = { ...hit };
     if (w.mode === 'draw-path') {
@@ -479,7 +481,9 @@ export class WeaponSystem {
     const start = this.aimStart;
     const end = hit || this.aimCurrent || start;
     const draft = this.faultDraft;
+    const holdTime = this.aimHoldTime || 0;
     this.aiming = false;
+    this.aimHoldTime = 0;
     this.aimStart = null;
     this.aimCurrent = null;
     this.faultDraft = [];
@@ -487,7 +491,7 @@ export class WeaponSystem {
     if (w.mode === 'aim-dir') {
       this._fireDirectionalWeapon(w.id, start, end);
     } else if (w.mode === 'aim-point') {
-      this._firePointWeapon(w.id, end);
+      this._firePointWeapon(w.id, end, holdTime);
     } else if (w.mode === 'tether') {
       this._launchTether(start, end);
     } else if (w.mode === 'draw-path') {
@@ -637,8 +641,8 @@ export class WeaponSystem {
       });
       if (this.audio) this.audio.playBeep(620);
     } else if (id === 'boulder') {
-      // Colossal rolling monolith boulder flattening whole boulevards!
-      const speed = vec.customDrag ? clamp(18 + vec.dist * 1.15, 22, 42) : 30;
+      // Colossal rolling monolith boulder: kinetic damage scales directly with speed^2 (drag further = faster & harder smash!)
+      const speed = vec.customDrag ? clamp(12 + vec.dist * 1.9, 14, 54) : 34;
       const ox = vec.customDrag ? start.x : vec.tx - vec.nx * 16;
       const oy = vec.customDrag ? start.y : vec.ty - vec.ny * 16;
       this.boulders.push({
@@ -651,12 +655,11 @@ export class WeaponSystem {
         ny: vec.ny,
         r: 3.1,
         rollAngle: 0,
-        energy: 78,
         age: 0,
         trailTick: 0,
       });
       this.world.pushEvent('MEGA BOULDER STRIKE!', false);
-      this.camera.addShake(4.2);
+      this.camera.addShake(clamp(speed * 0.1, 2.0, 5.2));
       if (this.audio) this.audio.playBoulder();
     } else if (id === 'tornado') {
       // Roaming architectural cyclone funnel ripping facades & slinging cubes skyward!
@@ -841,7 +844,7 @@ export class WeaponSystem {
     if (this.audio) this.audio.playCannon();
   }
 
-  _firePointWeapon(id, hit) {
+  _firePointWeapon(id, hit, holdTime = 0) {
     if (id === 'artillery') {
       const startZ = hit.z + 34;
       const offsetX = -6.0 + (Math.random() - 0.5) * 2.5;
@@ -972,14 +975,15 @@ export class WeaponSystem {
       });
       if (this.audio) this.audio.playBeep(460);
     } else if (id === 'lasergrid') {
-      // Sweeping 6-beam crisscross laser cage dicing a whole district into cubes!
+      // Sweeping crisscross laser cage slicing buildings cleanly into solid tumbling chunks (never evaporating!)
       this.laserGrids.push({
         x: hit.x,
         y: hit.y,
         half: 9.5,
         age: 0,
-        duration: 1.4,
-        hitBlocks: new Set(),
+        duration: 1.35,
+        lastBand: 999,
+        dicedBands: new Set(),
       });
       this.world.pushEvent('LASER GRID DICE!', false);
       this.camera.addShake(3.2);
@@ -987,19 +991,24 @@ export class WeaponSystem {
     } else if (id === 'lightning') {
       this._strikeChainLightning(hit.x, hit.y, Math.max(1.0, hit.z), hit.building || null);
     } else if (id === 'implosion') {
-      // Black-hole Implosion Bomb: sucks an entire block inward into one dense core, then BURSTS!
+      // Chargeable Black-Hole Implosion: bigger charge sucks in way more -> bursts 2x lethal shrapnel outward!
+      const chargeScale = clamp(1.0 + holdTime * 0.72, 1.0, 2.2);
+      const radius = 10.5 * chargeScale;
+      const suckDur = 1.08 + (chargeScale - 1.0) * 0.42;
       this.implosions.push({
         x: hit.x,
         y: hit.y,
         z: Math.max(3.6, hit.z + 2.5),
-        radius: 10.5,
+        radius,
+        chargeScale,
+        absorbedMass: 0,
         age: 0,
-        suckDur: 1.15,
+        suckDur,
         bursted: false,
-        endDur: 1.6,
+        endDur: suckDur + 0.55,
       });
-      this.world.pushEvent('IMPLOSION CORE!', false);
-      this.camera.addShake(3.4);
+      this.world.pushEvent(chargeScale >= 1.55 ? `MEGA IMPLOSION ${chargeScale.toFixed(1)}×!` : 'IMPLOSION CORE!', chargeScale >= 1.55);
+      this.camera.addShake(3.4 * chargeScale);
       if (this.audio) this.audio.playImplosion(false);
     }
   }
@@ -1170,6 +1179,9 @@ export class WeaponSystem {
   }
 
   update(dt) {
+    if (this.aiming) {
+      this.aimHoldTime = Math.min(2.2, (this.aimHoldTime || 0) + dt);
+    }
     // 1. C4 sequential detonation
     for (let i = 0; i < this.c4s.length; i++) {
       const c = this.c4s[i];
@@ -1959,90 +1971,136 @@ export class WeaponSystem {
       }
     }
 
-    // 18. Mega Boulders (colossal rolling monoliths flattening whole boulevards & smashing foundations!)
+    // 18. Mega Boulders (true kinetic speed-squared damage: fast boulder smashes straight through steel/concrete, slows on impact, stops gently!)
     for (let i = this.boulders.length - 1; i >= 0; i--) {
       const b = this.boulders[i];
       b.age += dt;
       const spd = Math.hypot(b.vx, b.vy);
+      if (spd > 0.1) {
+        b.nx = b.vx / spd;
+        b.ny = b.vy / spd;
+      }
       b.x += b.vx * dt;
       b.y += b.vy * dt;
       b.rollAngle += (spd * dt) / Math.max(0.5, b.r);
-      b.vx *= Math.exp(-0.22 * dt);
-      b.vy *= Math.exp(-0.22 * dt);
+      // Gentle rolling ground friction
+      b.vx *= Math.exp(-0.24 * dt);
+      b.vy *= Math.exp(-0.24 * dt);
 
       b.trailTick += dt;
-      if (b.trailTick > 0.14 && spd > 4.5) {
+      if (b.trailTick > 0.14 && spd > 5.0) {
         b.trailTick = 0;
         this.world.craters.push({
-          x: b.x, y: b.y, r: b.r * 0.72,
-          baseAlpha: 0.48, alpha: 0.48, scale: 1.0,
+          x: b.x, y: b.y, r: b.r * clamp(0.45 + spd * 0.01, 0.5, 0.8),
+          baseAlpha: clamp(0.2 + spd * 0.01, 0.22, 0.52), alpha: 0.45, scale: 1.0,
           age: 0, lifetime: 10 + Math.random() * 3, seed: Math.floor(Math.random() * 1e6),
         });
         if (this.world.craters.length > 65) this.world.craters.shift();
-        this.world.spawnDust(b.x, b.y, 0.35, -b.nx * 2.5 + (Math.random() - 0.5) * 3, -b.ny * 2.5 + (Math.random() - 0.5) * 3, 1.8, 0.75, 1.3);
+        this.world.spawnDust(b.x, b.y, 0.35, -b.nx * (1.2 + spd * 0.08) + (Math.random() - 0.5) * 2.5, -b.ny * (1.2 + spd * 0.08) + (Math.random() - 0.5) * 2.5, 1.5, 0.72, 1.25);
       }
 
-      if (spd > 3.5) {
+      // True kinetic energy damage: scales strongly with speed^2 (v^2) and impact shock halo!
+      if (spd > 5.0) {
+        const keFactor = (spd * spd) / (26 * 26); // 0.3 at 14 u/s, 1.4 at 31 u/s, 4.3 at 54 u/s!
+        const hitReach = b.r + 0.45 + clamp((spd - 10) * 0.035, 0, 1.65);
         const affected = new Set();
-        const pad = b.r + 2.2;
+        let resistedHits = 0;
+        const pad = hitReach + 1.8;
         forEachSectorBuilding(this.world.city, b.x - pad, b.x + pad, b.y - pad, b.y + pad, (bldg) => {
-          if (!this.world.buildingIntersectsSphere(bldg, b.x, b.y, b.z, b.r + 1.1)) return;
+          if (!this.world.buildingIntersectsSphere(bldg, b.x, b.y, b.z, hitReach + 0.3)) return;
           this.world.ensureFractured(bldg);
           const blocks = bldg.blocks;
-          const dmgMult = bldg.isMegaTower ? 0.55 : 1.0;
+          const dmgMult = bldg.isMegaTower ? 0.5 : 1.0;
           for (let k = 0; k < blocks.length; k++) {
             const blk = blocks[k];
             if (!blk.alive) continue;
             const bx = blk.x + (blk.sagX || 0);
             const by = blk.y + (blk.sagY || 0);
             const bz = blk.z + (blk.sagZ || 0) + blk.h * 0.5;
-            if (Math.hypot(bx - b.x, by - b.y, bz - b.z) < b.r + 0.95) {
-              blk.hp -= spd * 24 * dmgMult;
-              blk.scorch = clamp(blk.scorch + 0.25, 0, 1);
+            if (Math.hypot(bx - b.x, by - b.y, bz - b.z) < hitReach) {
+              // Kinetic damage proportional to v^2; slow boulders chip & stop, supersonic boulders pulverize!
+              const kineticDmg = keFactor * 420 * dmgMult * (dt * 34);
+              blk.hp -= kineticDmg;
+              blk.scorch = clamp(blk.scorch + clamp(keFactor * 0.14, 0.04, 0.35), 0, 1);
               affected.add(blk.buildingId);
               if (blk.hp <= 0) {
                 const sideX = bx - b.x;
                 const sideY = by - b.y;
                 const sd = Math.max(0.2, Math.hypot(sideX, sideY));
+                const fling = clamp(spd * 0.42, 2.5, 16.0);
                 this.world.destroyBlock(
                   blk,
-                  b.vx * 0.42 + (sideX / sd) * 5.2,
-                  b.vy * 0.42 + (sideY / sd) * 5.2,
-                  2.4 + Math.random() * 2.2,
-                  false
+                  b.nx * fling + (sideX / sd) * (3.2 + spd * 0.14),
+                  b.ny * fling + (sideY / sd) * (3.2 + spd * 0.14),
+                  clamp(1.6 + spd * 0.09, 1.8, 6.8),
+                  spd > 28,
+                  false,
+                  spd > 36
                 );
-                b.energy -= blk.material === 'steel' ? 0.85 : 0.35;
-                b.vx *= 0.985;
-                b.vy *= 0.985;
+                // Breaking solid masonry drains real boulder momentum proportional to block hardness!
+                const damp = blk.material === 'steel' ? 0.968 : blk.material === 'concrete' ? 0.984 : 0.994;
+                b.vx *= damp;
+                b.vy *= damp;
+              } else {
+                resistedHits++;
               }
             }
           }
         });
+
+        // Unbroken solid walls push back and brake the boulder realistically!
+        if (resistedHits > 0) {
+          const brake = Math.exp(-Math.min(10.0, 2.4 + resistedHits * 0.75) * dt);
+          b.vx *= brake;
+          b.vy *= brake;
+        }
+
+        // Also smash through falling or resting ground chunks proportional to kinetic speed!
+        for (let ci = this.world.fallingChunks.length - 1; ci >= 0; ci--) {
+          const ch = this.world.fallingChunks[ci];
+          if (ch.aliveCount <= 0) continue;
+          const dist = Math.hypot((ch._comX ?? ch.x) - b.x, (ch._comY ?? ch.y) - b.y);
+          if (dist < b.r + (ch.colR || 2.2) && spd > 6.5) {
+            const broke = this.world.damageChunkAt(
+              ch, b.x, b.y, b.z, b.r + 1.1,
+              b.vx * 0.42, b.vy * 0.42, clamp(1.8 + spd * 0.08, 2.0, 6.0), spd > 30
+            );
+            if (broke > 0) {
+              const damp = Math.pow(0.985, Math.min(18, broke));
+              b.vx *= damp;
+              b.vy *= damp;
+              if (ch.aliveCount <= 0) this.world.fallingChunks.splice(ci, 1);
+            }
+          }
+        }
+
         if (affected.size > 0) {
           for (const bId of affected) {
             const bldg = this.world.city.buildings.get(bId);
             if (bldg) {
-              bldg.swayVelX += b.nx * 2.2;
-              bldg.swayVelY += b.ny * 2.2;
+              bldg.swayVelX += b.nx * clamp(keFactor * 1.8, 0.4, 3.6);
+              bldg.swayVelY += b.ny * clamp(keFactor * 1.8, 0.4, 3.6);
               bldg.lastImpact = { x: b.x, y: b.y, z: 1.8 };
               bldg.dirty = true;
             }
           }
-          this.camera.addShake(1.4);
-          if (this.audio && Math.random() < 0.35) this.audio.playImpact(1.1);
+          this.camera.addShake(clamp(keFactor * 1.4, 0.4, 3.0));
+          if (this.audio && Math.random() < 0.35) this.audio.playImpact(clamp(spd / 24, 0.4, 1.5));
         }
 
-        // Bowl settled 3D rubble piles & cars out of the way!
+        // Bowl settled 3D rubble piles & cars out of the way proportional to speed!
         for (let k = this.world.rubble.length - 1; k >= 0; k--) {
           const r = this.world.rubble[k];
           const dx = r.x - b.x;
           const dy = r.y - b.y;
           const d = Math.hypot(dx, dy);
-          if (d < b.r + 1.2) {
+          if (d < b.r + 1.1) {
             const inv = d > 0.1 ? 1 / d : 1;
             this.world.spawnDebris({
               x: r.x, y: r.y, z: r.z + r.h * 0.5, w: r.w, d: r.d, h: r.h,
-              vx: b.vx * 0.45 + dx * inv * 6.5, vy: b.vy * 0.45 + dy * inv * 6.5, vz: 3.5 + Math.random() * 2.5,
+              vx: b.vx * 0.42 + dx * inv * clamp(spd * 0.22, 2.0, 8.0),
+              vy: b.vy * 0.42 + dy * inv * clamp(spd * 0.22, 2.0, 8.0),
+              vz: clamp(1.8 + spd * 0.1, 2.0, 6.5),
               rx: 0, ry: 0, rz: r.yaw || 0, vrx: 3, vry: -3, vrz: 2,
               material: r.material, scorch: r.scorch, burn: 0, heavy: false, sourceBuilding: -1,
             });
@@ -2055,72 +2113,107 @@ export class WeaponSystem {
           const d = Math.hypot(car.x - b.x, car.y - b.y);
           if (d < b.r + 1.4) {
             car.launched = true;
-            car.vx += b.nx * 14 + (Math.random() - 0.5) * 6;
-            car.vy += b.ny * 14 + (Math.random() - 0.5) * 6;
-            car.vz += 8.5;
+            car.vx += b.nx * clamp(spd * 0.48, 4, 18) + (Math.random() - 0.5) * 4;
+            car.vy += b.ny * clamp(spd * 0.48, 4, 18) + (Math.random() - 0.5) * 4;
+            car.vz += clamp(spd * 0.25, 3, 10);
           }
         }
       }
 
-      if (b.age > 9.0 || b.energy <= 0 || spd < 2.2 || Math.hypot(b.x, b.y) > 210) {
-        this.world.explode(b.x, b.y, 1.0, 3.6, 260, { fireball: false, ejectSpeed: 8.5, silent: true });
+      // When kinetic speed runs out, settle gently with a dust cloud (no fake bomb at the end!)
+      if (b.age > 9.0 || spd < 2.2 || Math.hypot(b.x, b.y) > 210) {
+        for (let k = 0; k < 6; k++) {
+          const ang = (k / 6) * Math.PI * 2;
+          this.world.spawnDust(b.x + Math.cos(ang) * 1.4, b.y + Math.sin(ang) * 1.4, 0.5, Math.cos(ang) * 2.2, Math.sin(ang) * 2.2, 1.2, 0.72, 1.3);
+        }
         this.boulders.splice(i, 1);
       }
     }
 
-    // 19. Sweeping Crisscross Laser Grid (dicing buildings cleanly along X, Y & horizontal lattice planes!)
+    // 19. Sweeping Crisscross Laser Grid (cleanly slices towers into SOLID tumbling chunks — ZERO block evaporation!)
     for (let i = this.laserGrids.length - 1; i >= 0; i--) {
       const lg = this.laserGrids[i];
       lg.age += dt;
       const u = clamp(lg.age / lg.duration, 0, 1);
-      const sweepZ = (1 - u) * 26; // Horizontal slicer sweeps top-down through 26 stories!
+      const sweepZ = (1 - u) * 28;
       const h = lg.half;
       const gridStep = 3.8;
-      const affected = new Set();
+      const bandHeight = 4;
+      const curBand = Math.max(0, Math.floor(sweepZ / bandHeight));
 
-      forEachSectorBuilding(this.world.city, lg.x - h - 1, lg.x + h + 1, lg.y - h - 1, lg.y + h + 1, (bldg) => {
-        const bd = bldg.bounds;
-        if (bd.maxX < lg.x - h || bd.minX > lg.x + h || bd.maxY < lg.y - h || bd.minY > lg.y + h) return;
-        this.world.ensureFractured(bldg);
-        const blocks = bldg.blocks;
-        const dmgMult = bldg.isMegaTower ? 0.52 : 1.0;
-        for (let k = 0; k < blocks.length; k++) {
-          const blk = blocks[k];
-          if (!blk.alive || lg.hitBlocks.has(blk.id)) continue;
-          const dx = blk.x - lg.x;
-          const dy = blk.y - lg.y;
-          if (Math.abs(dx) > h || Math.abs(dy) > h) continue;
-          const bz = blk.z + blk.h * 0.5;
-          // Slice along 3 vertical X-planes, 3 Y-planes, AND the descending horizontal Z-plane!
-          const onXPlane = Math.abs(((dx + gridStep * 10.5) % gridStep) - gridStep * 0.5) < 0.55;
-          const onYPlane = Math.abs(((dy + gridStep * 10.5) % gridStep) - gridStep * 0.5) < 0.55;
-          const onZPlane = Math.abs(bz - sweepZ) < 0.95 && (blk.gz % 3 === 1);
-          if ((onXPlane || onYPlane) && bz >= sweepZ - 1.2 && bz <= sweepZ + 2.8) {
-            lg.hitBlocks.add(blk.id);
-            blk.hp -= 440 * dmgMult;
-            blk.scorch = clamp(blk.scorch + 0.65, 0, 1);
-            affected.add(blk.buildingId);
-            if (blk.hp <= 0) {
-              this.world.destroyBlock(blk, (Math.random() - 0.5) * 3.0, (Math.random() - 0.5) * 3.0, 1.4, true);
-              if (Math.random() < 0.25) this.world.spawnSparks(blk.x, blk.y, bz, 2, 7.2);
+      if (curBand < lg.lastBand) {
+        const affected = new Set();
+        for (let band = Math.min(lg.lastBand - 1, 7); band >= curBand; band--) {
+          if (lg.dicedBands.has(band)) continue;
+          lg.dicedBands.add(band);
+          const minGz = band * bandHeight;
+          const maxGz = minGz + bandHeight - 1;
+
+          forEachSectorBuilding(this.world.city, lg.x - h - 1, lg.x + h + 1, lg.y - h - 1, lg.y + h + 1, (bldg) => {
+            const bd = bldg.bounds;
+            if (bd.maxX < lg.x - h || bd.minX > lg.x + h || bd.maxY < lg.y - h || bd.minY > lg.y + h) return;
+            if (bd.maxZ < minGz) return;
+            this.world.ensureFractured(bldg);
+            const blocks = bldg.blocks;
+
+            // Group intact blocks in this height slice into solid rectangular sub-chunks separated by the laser planes!
+            const cellGroups = new Map();
+            for (let k = 0; k < blocks.length; k++) {
+              const blk = blocks[k];
+              if (!blk.alive || blk.collapsing) continue;
+              if (blk.gz < minGz || blk.gz > maxGz) continue;
+              // Leave the very bottom ground anchor row (gz === 0) on massive towers so upper diced slabs slide cleanly off it!
+              if (band === 0 && blk.gz === 0 && bldg.isMegaTower) continue;
+              const dx = blk.x - lg.x;
+              const dy = blk.y - lg.y;
+              if (Math.abs(dx) > h || Math.abs(dy) > h) continue;
+
+              const cx = Math.floor((dx + gridStep * 10) / gridStep);
+              const cy = Math.floor((dy + gridStep * 10) / gridStep);
+              const key = `${cx},${cy}`;
+              let grp = cellGroups.get(key);
+              if (!grp) {
+                grp = [];
+                cellGroups.set(key, grp);
+              }
+              blk.scorch = clamp(blk.scorch + 0.22, 0, 1);
+              grp.push(blk);
             }
-          } else if (onZPlane) {
-            lg.hitBlocks.add(blk.id);
-            blk.hp -= 380 * dmgMult;
-            blk.scorch = clamp(blk.scorch + 0.55, 0, 1);
-            affected.add(blk.buildingId);
-            if (blk.hp <= 0) {
-              this.world.destroyBlock(blk, (Math.random() - 0.5) * 2.4, (Math.random() - 0.5) * 2.4, 1.1, false);
+
+            if (cellGroups.size > 0) {
+              affected.add(bldg.id);
+              const bCx = (bd.minX + bd.maxX) * 0.5;
+              const bCy = (bd.minY + bd.maxY) * 0.5;
+              for (const grp of cellGroups.values()) {
+                let gx = 0, gy = 0;
+                for (let g = 0; g < grp.length; g++) {
+                  gx += grp[g].x;
+                  gy += grp[g].y;
+                }
+                gx /= grp.length;
+                gy /= grp.length;
+                const ox = gx - bCx;
+                const oy = gy - bCy;
+                const od = Math.hypot(ox, oy);
+                const dirX = od > 0.15 ? ox / od : Math.cos(bldg.id + band * 1.7);
+                const dirY = od > 0.15 ? oy / od : Math.sin(bldg.id + band * 1.7);
+                const nudge = 1.1 + (band * 0.22);
+                this.world.spawnDicedChunk(bldg, grp, dirX * nudge, dirY * nudge, 0.2);
+                if (Math.random() < 0.65) {
+                  this.world.spawnSparks(gx, gy, minGz + 0.5, 3, 7.5);
+                }
+              }
             }
-          }
+          });
         }
-      });
+        lg.lastBand = curBand;
 
-      for (const bId of affected) {
-        const bldg = this.world.city.buildings.get(bId);
-        if (bldg) {
-          bldg.lastImpact = { x: lg.x, y: lg.y, z: sweepZ };
-          bldg.dirty = true;
+        for (const bId of affected) {
+          const bldg = this.world.city.buildings.get(bId);
+          if (bldg) {
+            bldg.lastImpact = { x: lg.x, y: lg.y, z: sweepZ };
+            bldg.dirty = true;
+          }
         }
       }
 
@@ -2228,20 +2321,23 @@ export class WeaponSystem {
       if (tw.age >= tw.duration) this.tornadoes.splice(i, 1);
     }
 
-    // 21. Black-Hole Implosion Bombs (suck an entire block inward into one dense crushing core -> EXPLOSIVE BURST!)
+    // 21. Black-Hole Implosion Bombs (bigger explosion charge sucks in way more -> blasts ALL sucked parts outward 2x faster as lethal shrapnel!)
     for (let i = this.implosions.length - 1; i >= 0; i--) {
       const imp = this.implosions[i];
       imp.age += dt;
       const rad = imp.radius;
+      const charge = imp.chargeScale || 1.0;
 
       if (imp.age < imp.suckDur) {
         // Phase 1: Violent inward collapse pulling blocks, chunks, rubble & cars straight into the center!
+        const suckR = rad * (1.1 + (charge - 1) * 0.25);
+        const pullPower = 480 * (0.95 + charge * 0.4);
         const affected = new Set();
-        forEachSectorBuilding(this.world.city, imp.x - rad - 1, imp.x + rad + 1, imp.y - rad - 1, imp.y + rad + 1, (bldg) => {
-          if (!this.world.buildingIntersectsSphere(bldg, imp.x, imp.y, imp.z, rad)) return;
+        forEachSectorBuilding(this.world.city, imp.x - suckR - 1, imp.x + suckR + 1, imp.y - suckR - 1, imp.y + suckR + 1, (bldg) => {
+          if (!this.world.buildingIntersectsSphere(bldg, imp.x, imp.y, imp.z, suckR)) return;
           this.world.ensureFractured(bldg);
           const blocks = bldg.blocks;
-          const dmgMult = bldg.isMegaTower ? 0.5 : 1.0;
+          const dmgMult = bldg.isMegaTower ? 0.55 : 1.0;
           for (let k = 0; k < blocks.length; k++) {
             const blk = blocks[k];
             if (!blk.alive || blk.collapsing) continue;
@@ -2249,11 +2345,12 @@ export class WeaponSystem {
             const dy = imp.y - blk.y;
             const dz = imp.z - blk.z;
             const d = Math.hypot(dx, dy, dz);
-            if (d < rad) {
-              blk.hp -= (1 - d / rad) * 440 * dmgMult * dt;
+            if (d < suckR) {
+              blk.hp -= (1 - d / suckR) * pullPower * dmgMult * dt;
               if (blk.hp <= 0) {
                 const inv = d > 0.3 ? 1 / d : 1;
-                this.world.destroyBlock(blk, dx * inv * 13, dy * inv * 13, dz * inv * 12, false);
+                this.world.destroyBlock(blk, dx * inv * 14, dy * inv * 14, dz * inv * 12, false);
+                imp.absorbedMass = (imp.absorbedMass || 0) + 1;
                 affected.add(blk.buildingId);
               }
             }
@@ -2270,15 +2367,16 @@ export class WeaponSystem {
         // Pull settled rubble & debris straight into the dense core!
         for (let k = this.world.rubble.length - 1; k >= 0; k--) {
           const r = this.world.rubble[k];
-          if (Math.hypot(r.x - imp.x, r.y - imp.y) < rad) {
+          if (Math.hypot(r.x - imp.x, r.y - imp.y) < suckR * 1.15) {
             const dx = imp.x - r.x;
             const dy = imp.y - r.y;
             const d = Math.max(0.4, Math.hypot(dx, dy));
             this.world.spawnDebris({
               x: r.x, y: r.y, z: r.z + r.h * 0.5, w: r.w, d: r.d, h: r.h,
-              vx: (dx / d) * 12, vy: (dy / d) * 12, vz: 6.5, rx: 0, ry: 0, rz: r.yaw || 0,
-              vrx: 4, vry: 4, vrz: 4, material: r.material, scorch: r.scorch, burn: 0, heavy: false, sourceBuilding: -1,
+              vx: (dx / d) * 14, vy: (dy / d) * 14, vz: 6.5, rx: 0, ry: 0, rz: r.yaw || 0,
+              vrx: 4, vry: 4, vrz: 4, material: r.material, scorch: r.scorch, burn: 0, heavy: true, sourceBuilding: -1,
             });
+            imp.absorbedMass = (imp.absorbedMass || 0) + 0.7;
             this.world.rubble.splice(k, 1);
           }
         }
@@ -2288,22 +2386,25 @@ export class WeaponSystem {
           const dy = imp.y - d.y;
           const dz = imp.z - d.z;
           const dist = Math.hypot(dx, dy, dz);
-          if (dist < rad * 1.4 && dist > 0.3) {
+          if (dist < suckR * 1.45 && dist > 0.25) {
             const inv = 1 / dist;
-            d.gravLift = 0.14;
-            d.vx = clamp(d.vx * Math.exp(-2.8 * dt) + dx * inv * 44 * dt, -15, 15);
-            d.vy = clamp(d.vy * Math.exp(-2.8 * dt) + dy * inv * 44 * dt, -15, 15);
-            d.vz = clamp(d.vz * Math.exp(-2.8 * dt) + dz * inv * 44 * dt, -15, 15);
+            d.gravLift = 0.16;
+            d.vx = clamp(d.vx * Math.exp(-2.6 * dt) + dx * inv * (46 * charge) * dt, -15, 15);
+            d.vy = clamp(d.vy * Math.exp(-2.6 * dt) + dy * inv * (46 * charge) * dt, -15, 15);
+            d.vz = clamp(d.vz * Math.exp(-2.6 * dt) + dz * inv * (44 * charge) * dt, -15, 15);
           }
         }
         for (let k = 0; k < this.world.fallingChunks.length; k++) {
           const ch = this.world.fallingChunks[k];
-          const dx = imp.x - ch.x;
-          const dy = imp.y - ch.y;
+          const dx = imp.x - (ch._comX ?? ch.x);
+          const dy = imp.y - (ch._comY ?? ch.y);
           const dist = Math.hypot(dx, dy);
-          if (dist < rad * 1.2 && dist > 0.5) {
-            ch.vx = clamp(ch.vx + (dx / dist) * 14 * dt, -10, 10);
-            ch.vy = clamp(ch.vy + (dy / dist) * 14 * dt, -10, 10);
+          if (dist < suckR * 1.3 && dist > 0.5) {
+            ch.resting = false;
+            ch.gravLift = 0.14;
+            ch.vx = clamp(ch.vx + (dx / dist) * (16 * charge) * dt, -12, 12);
+            ch.vy = clamp(ch.vy + (dy / dist) * (16 * charge) * dt, -12, 12);
+            ch.vz = clamp(ch.vz + (imp.z - ch.z) * 1.8 * dt, -8, 10);
           }
         }
         for (let k = 0; k < this.world.city.cars.length; k++) {
@@ -2312,31 +2413,87 @@ export class WeaponSystem {
           const dx = imp.x - car.x;
           const dy = imp.y - car.y;
           const dist = Math.hypot(dx, dy);
-          if (dist < rad * 1.2 && dist > 0.4) {
+          if (dist < suckR * 1.25 && dist > 0.4) {
             car.launched = true;
-            car.vx += (dx / dist) * 28 * dt;
-            car.vy += (dy / dist) * 28 * dt;
+            car.vx += (dx / dist) * 32 * charge * dt;
+            car.vy += (dy / dist) * 32 * charge * dt;
             car.vz += 18 * dt;
           }
         }
       } else if (!imp.bursted) {
-        // Phase 2: Sudden catastrophic outward core burst!
+        // Phase 2: Sudden catastrophic outward core burst shooting ALL sucked-in parts 2x faster as LETHAL building-smashing shrapnel!
         imp.bursted = true;
-        this.world.flash = 0.65;
-        this.world.explode(imp.x, imp.y, imp.z, rad * 0.92, 540, {
+        const massBonus = clamp((imp.absorbedMass || 0) / 70, 0, 1.35);
+        const burstRad = rad * (0.78 + massBonus * 0.34);
+        const burstPower = 540 * charge * (1 + massBonus * 0.65);
+
+        // 1. Core detonation first (breaks inner shell & wakes nearby rubble/chunks)
+        this.world.flash = clamp(0.55 + massBonus * 0.25, 0.55, 0.85);
+        this.world.explode(imp.x, imp.y, imp.z, burstRad, burstPower, {
           ignite: false,
-          ejectSpeed: 15.0,
+          shrapnel: true,
+          ejectSpeed: 18.0,
           color: 'ink',
-          shockScale: 1.9,
+          shockScale: 1.9 + massBonus * 0.5,
           shockWidth: 3.4,
           silent: true,
         });
-        this.world.spawnSparks(imp.x, imp.y, imp.z, 18, 13.0);
-        this.world.pushEvent('IMPLOSION BURST!', true);
-        this.camera.addShake(8.2);
+
+        // 2. Blast EVERY sucked-in & core debris cube violently back outward at 2x speed (28..40 u/s) as building-smashing shrapnel!
+        const launchR = rad * 1.85;
+        for (let k = 0; k < this.world.debris.length; k++) {
+          const d = this.world.debris[k];
+          const dx = d.x - imp.x;
+          const dy = d.y - imp.y;
+          const dz = d.z - imp.z;
+          const dist = Math.hypot(dx, dy, dz);
+          if (dist < launchR) {
+            let ux, uy, uz;
+            if (dist > 0.25) {
+              ux = dx / dist;
+              uy = dy / dist;
+              uz = dz / dist;
+            } else {
+              const ang = Math.random() * Math.PI * 2;
+              ux = Math.cos(ang);
+              uy = Math.sin(ang);
+              uz = 0.25 + Math.random() * 0.35;
+            }
+            const outSpd = (28 + Math.random() * 12) * (0.95 + massBonus * 0.22);
+            d.shrapnel = true;
+            d.heavy = true;
+            d.gravLift = 0;
+            d.sourceBuilding = -1;
+            d.vx = clamp(ux * outSpd, -42, 42);
+            d.vy = clamp(uy * outSpd, -42, 42);
+            d.vz = clamp(Math.max(4.5, uz * outSpd * 0.62 + 4.5 + Math.random() * 4.5), 3.0, 24);
+            d.vrx = (Math.random() - 0.5) * 11;
+            d.vry = (Math.random() - 0.5) * 11;
+          }
+        }
+
+        // 3. Blast cars caught in the core violently outward too!
+        for (let k = 0; k < this.world.city.cars.length; k++) {
+          const car = this.world.city.cars[k];
+          if (!car.alive) continue;
+          const dx = car.x - imp.x;
+          const dy = car.y - imp.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist < launchR) {
+            const inv = dist > 0.2 ? 1 / dist : 1;
+            car.launched = true;
+            car.vx = (dx * inv) * 28;
+            car.vy = (dy * inv) * 28;
+            car.vz = 14 + Math.random() * 6;
+          }
+        }
+
+        this.world.spawnSparks(imp.x, imp.y, imp.z, 22, 16.0);
+        this.world.pushEvent(massBonus > 0.45 ? 'SUPER IMPLOSION SHRAPNEL!' : 'IMPLOSION BURST!', true);
+        this.camera.addShake(clamp(7.5 * charge + massBonus * 3.0, 6.0, 12.5));
         if (this.audio) {
           this.audio.playImplosion(true);
-          this.audio.playExplosion(1.6);
+          this.audio.playExplosion(1.6 * charge);
         }
       }
 
@@ -2344,40 +2501,110 @@ export class WeaponSystem {
     }
   }
 
-  // Chain-Lightning Storm: strikes tallest/target tower from sky and arcs across up to 6 tall/steel skyscrapers!
+  // Deterministic crisp midpoint-displaced jagged 3D lightning polyline + clean tapered sub-branches (ZERO per-frame glitch!)
+  _buildLightningPolyline(x0, y0, z0, x1, y1, z1, segs = 10, jagged = 1.6, branchCount = 1) {
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const dz = z1 - z0;
+    const len = Math.max(1.0, Math.hypot(dx, dy, dz));
+    // Two orthogonal axes perpendicular to the bolt
+    const hLen = Math.hypot(dx, dy);
+    const p1x = hLen > 0.2 ? -dy / hLen : 1;
+    const p1y = hLen > 0.2 ? dx / hLen : 0;
+    const p2x = hLen > 0.2 ? (-dx / hLen) * (dz / len) : 0;
+    const p2y = hLen > 0.2 ? (-dy / hLen) * (dz / len) : 1;
+    const p2z = hLen > 0.2 ? hLen / len : 0;
+
+    const pts = [];
+    for (let s = 0; s <= segs; s++) {
+      const t = s / segs;
+      const env = Math.sin(t * Math.PI); // 0 at exact endpoints, peak mid-bolt!
+      const off1 = s === 0 || s === segs ? 0 : (Math.random() - 0.5) * 2 * jagged * env;
+      const off2 = s === 0 || s === segs ? 0 : (Math.random() - 0.5) * 2 * jagged * 0.7 * env;
+      pts.push({
+        x: x0 + dx * t + p1x * off1 + p2x * off2,
+        y: y0 + dy * t + p1y * off1 + p2y * off2,
+        z: Math.max(0.2, z0 + dz * t + p2z * off2),
+      });
+    }
+
+    const branches = [];
+    for (let b = 0; b < branchCount; b++) {
+      const anchorIdx = clamp(Math.floor(segs * (0.28 + b * 0.26 + Math.random() * 0.14)), 2, segs - 2);
+      const aPt = pts[anchorIdx];
+      const ang = Math.random() * Math.PI * 2;
+      const bLen = Math.min(8.5, len * (0.18 + Math.random() * 0.14));
+      const bEndX = aPt.x + Math.cos(ang) * bLen * 0.72;
+      const bEndY = aPt.y + Math.sin(ang) * bLen * 0.72;
+      const bEndZ = Math.max(0.5, aPt.z - bLen * 0.65);
+      const bPts = [aPt];
+      for (let s = 1; s <= 3; s++) {
+        const u = s / 3;
+        bPts.push({
+          x: aPt.x + (bEndX - aPt.x) * u + (Math.random() - 0.5) * 1.1 * (1 - u * 0.5),
+          y: aPt.y + (bEndY - aPt.y) * u + (Math.random() - 0.5) * 1.1 * (1 - u * 0.5),
+          z: Math.max(0.3, aPt.z + (bEndZ - aPt.z) * u),
+        });
+      }
+      branches.push(bPts);
+    }
+
+    return { pts, branches };
+  }
+
+  // Chain-Lightning Storm: crisp forked sky bolt -> chains cleanly across up to 5 nearby tall/steel towers!
   _strikeChainLightning(tx, ty, tz, startBldg) {
     const visited = new Set();
     let curX = tx;
     let curY = ty;
-    let curZ = tz;
+    let curZ = Math.max(0.6, tz);
     let curBldg = startBldg;
 
-    // Sky-to-target primary lightning bolt!
+    // If user clicked slightly beside a skyscraper, snap cleanly to the nearest tall building within 7 units!
+    if (!curBldg) {
+      let snap = null;
+      let snapScore = -Infinity;
+      forEachSectorBuilding(this.world.city, tx - 7, tx + 7, ty - 7, ty + 7, (b) => {
+        if (b.blueprint && b.blueprint.kind === 'tree') return;
+        const d = Math.hypot(b.bounds.cx - tx, b.bounds.cy - ty);
+        if (d < 7 && b.bounds.maxZ - d * 0.8 > snapScore) {
+          snapScore = b.bounds.maxZ - d * 0.8;
+          snap = b;
+        }
+      });
+      if (snap) curBldg = snap;
+    }
+
     if (curBldg) {
       curX = curBldg.bounds.cx;
       curY = curBldg.bounds.cy;
-      curZ = Math.max(2.0, curBldg.bounds.maxZ * 0.85);
+      curZ = Math.max(1.8, curBldg.bounds.maxZ * 0.92);
       visited.add(curBldg.id);
     }
+
+    // Crisp dramatic sky-to-roof primary lightning bolt with 2 clean fork branches!
+    const skyX = curX + (Math.random() - 0.5) * 4.5;
+    const skyY = curY + (Math.random() - 0.5) * 4.5;
+    const skyZ = curZ + 44;
+    const primaryGeo = this._buildLightningPolyline(skyX, skyY, skyZ, curX, curY, curZ, 12, 2.2, 2);
     this.world.electricArcs.push({
-      x0: curX + (Math.random() - 0.5) * 3,
-      y0: curY + (Math.random() - 0.5) * 3,
-      z0: curZ + 38,
-      x1: curX,
-      y1: curY,
-      z1: curZ,
+      x0: skyX, y0: skyY, z0: skyZ,
+      x1: curX, y1: curY, z1: curZ,
+      pts: primaryGeo.pts,
+      branches: primaryGeo.branches,
+      isPrimary: true,
       age: 0,
-      duration: 0.45,
+      duration: 0.42,
       color: 'cyan',
     });
 
-    this.world.explode(curX, curY, curZ, 3.6, 390, {
-      fireball: false, color: 'cyan', ejectSpeed: 9.5, noCrater: curZ > 2.5, silent: true,
+    this.world.explode(curX, curY, curZ, 3.8, 460, {
+      fireball: false, color: 'cyan', ejectSpeed: 10.5, noCrater: curZ > 2.5, silent: true,
     });
-    this.world.spawnSparks(curX, curY, curZ, 12, 11.0);
+    this.world.spawnSparks(curX, curY, curZ, 14, 11.5);
 
     let hops = 1;
-    const maxHops = 6;
+    const maxHops = 5;
     for (let hop = 1; hop < maxHops; hop++) {
       let best = null;
       let bestScore = -Infinity;
@@ -2386,10 +2613,9 @@ export class WeaponSystem {
         if (visited.has(b.id) || (b.blueprint && b.blueprint.kind === 'tree')) return;
         const d = Math.hypot(b.bounds.cx - curX, b.bounds.cy - curY);
         if (d < 2.2 || d > searchR) return;
-        // Prefer tall steel/glass skyscrapers & power substations as lightning rods!
-        const heightBonus = b.bounds.maxZ * 1.4;
-        const metalBonus = b.volatile === 'power' ? 28 : b.blueprint && (b.blueprint.material === 'steel' || b.blueprint.material === 'glass') ? 8 : 0;
-        const score = heightBonus + metalBonus - d * 1.15;
+        const heightBonus = b.bounds.maxZ * 1.45;
+        const metalBonus = b.volatile === 'power' ? 30 : b.blueprint && (b.blueprint.material === 'steel' || b.blueprint.material === 'glass') ? 9 : 0;
+        const score = heightBonus + metalBonus - d * 1.1;
         if (score > bestScore) {
           bestScore = score;
           best = b;
@@ -2399,25 +2625,30 @@ export class WeaponSystem {
       visited.add(best.id);
       const nx = best.bounds.cx;
       const ny = best.bounds.cy;
-      const nz = Math.max(1.5, best.bounds.maxZ * 0.72);
+      const nz = Math.max(1.5, best.bounds.maxZ * 0.78);
+      const hopDist = Math.hypot(nx - curX, ny - curY, nz - curZ);
+      const hopGeo = this._buildLightningPolyline(curX, curY, curZ, nx, ny, nz, 8, clamp(hopDist * 0.11, 0.8, 2.0), hop <= 2 ? 1 : 0);
       this.world.electricArcs.push({
         x0: curX, y0: curY, z0: curZ,
         x1: nx, y1: ny, z1: nz,
-        age: -hop * 0.04,
-        duration: 0.44,
+        pts: hopGeo.pts,
+        branches: hopGeo.branches,
+        isPrimary: false,
+        age: -hop * 0.035,
+        duration: 0.36,
         color: 'cyan',
       });
-      this.world.explode(nx, ny, nz, 3.2, 340, {
-        fireball: false, color: 'cyan', ejectSpeed: 8.5, noCrater: nz > 2.5, silent: true,
+      this.world.explode(nx, ny, nz, 3.4, 380, {
+        fireball: false, color: 'cyan', ejectSpeed: 9.2, noCrater: nz > 2.5, silent: true,
       });
-      this.world.spawnSparks(nx, ny, nz, 9, 10.0);
+      this.world.spawnSparks(nx, ny, nz, 10, 10.5);
       curX = nx; curY = ny; curZ = nz;
       hops++;
     }
 
-    this.world.flash = 0.35;
+    this.world.flash = 0.28;
     this.world.pushEvent(`CHAIN LIGHTNING · ${hops} HOPS!`, hops >= 4);
-    this.camera.addShake(Math.min(7.0, 2.8 + hops * 0.65));
+    this.camera.addShake(Math.min(6.2, 2.6 + hops * 0.65));
     if (this.audio) this.audio.playLightning();
   }
 

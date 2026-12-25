@@ -8,7 +8,7 @@ const MAX_SETTLED_RUBBLE = 340;
 const MAX_PILE_Z = 6.5;
 const MAX_PARTICLES = 240;
 const MAX_CRATERS = 65;
-const MAX_FALLING_CHUNKS = 18;
+const MAX_FALLING_CHUNKS = 26;
 
 const HISTORY_STEP = 0.1; // 10 Hz flat typed-array keyframes -> zero GC pauses!
 const MAX_HISTORY_FRAMES = 160; // 16 seconds of smooth rewind tape
@@ -671,7 +671,8 @@ export class DestructionWorld {
 
     for (let i = 0; i < hitBlocks.length; i++) {
       const h = hitBlocks[i];
-      this.destroyBlock(h.block, h.vx, h.vy, h.vz, h.shatter);
+      const mult = opts.shrapnel ? 2.1 : 1.0;
+      this.destroyBlock(h.block, h.vx * mult, h.vy * mult, h.vz * (opts.shrapnel ? 1.45 : 1.0), h.shatter, false, !!opts.shrapnel);
     }
 
     for (let i = 0; i < this.debris.length; i++) {
@@ -681,10 +682,39 @@ export class DestructionWorld {
       const dz = d.z - ez;
       const dist = Math.hypot(dx, dy, dz);
       if (dist < radius * 1.5 && dist > 0.05) {
-        const push = Math.min(10.5, (1 - dist / (radius * 1.5)) * (5.2 + radius * 0.7));
-        d.vx = clamp(d.vx + (dx / dist) * push, -15, 15);
-        d.vy = clamp(d.vy + (dy / dist) * push, -15, 15);
-        d.vz = clamp(d.vz + Math.max(1.4, (dz / dist) * push + 2.0), -18, 12);
+        const isShrap = !!opts.shrapnel;
+        const maxSpd = isShrap ? 40 : 15;
+        const push = isShrap
+          ? (1 - dist / (radius * 1.5)) * (20 + radius * 1.1) + 12
+          : Math.min(10.5, (1 - dist / (radius * 1.5)) * (5.2 + radius * 0.7));
+        if (isShrap) {
+          d.shrapnel = true;
+          d.heavy = true;
+        }
+        d.vx = clamp(d.vx + (dx / dist) * push, -maxSpd, maxSpd);
+        d.vy = clamp(d.vy + (dy / dist) * push, -maxSpd, maxSpd);
+        d.vz = clamp(d.vz + Math.max(1.4, (dz / dist) * push + (isShrap ? 5.0 : 2.0)), -22, isShrap ? 24 : 12);
+      }
+    }
+
+    // Break falling or resting ground chunks caught in the explosion!
+    for (let i = this.fallingChunks.length - 1; i >= 0; i--) {
+      const ch = this.fallingChunks[i];
+      const cx = ch._comX ?? ch.x;
+      const cy = ch._comY ?? ch.y;
+      const cz = ch._comZ ?? ch.z;
+      const dist = Math.hypot(cx - ex, cy - ey, cz - ez);
+      if (dist < radius + (ch.colR || 2.5)) {
+        const inv = dist > 0.1 ? 1 / dist : 1;
+        const speed = opts.shrapnel ? 28 : Math.min(11, 4.5 + radius * 0.55);
+        this.damageChunkAt(
+          ch, ex, ey, ez, radius * 1.05,
+          (cx - ex) * inv * speed,
+          (cy - ey) * inv * speed,
+          3.2 + (opts.shrapnel ? 6.0 : 1.5),
+          !!opts.shrapnel
+        );
+        if (ch.aliveCount <= 0) this.fallingChunks.splice(i, 1);
       }
     }
 
@@ -697,6 +727,8 @@ export class DestructionWorld {
       if (dist < radius * 1.4 && r.scale > 0.45) {
         const f = clamp(1 - dist / (radius * 1.4), 0.15, 1);
         const inv = dist > 0.05 ? 1 / dist : 1;
+        const isShrap = !!opts.shrapnel;
+        const speedMult = isShrap ? 2.4 : 1.0;
         this.spawnDebris({
           x: r.x,
           y: r.y,
@@ -704,9 +736,9 @@ export class DestructionWorld {
           w: r.w,
           d: r.d,
           h: r.h,
-          vx: dx * inv * (3.5 + f * 7.5) + (Math.random() - 0.5) * 2.0,
-          vy: dy * inv * (3.5 + f * 7.5) + (Math.random() - 0.5) * 2.0,
-          vz: 2.2 + f * 6.8,
+          vx: dx * inv * (3.5 + f * 7.5) * speedMult + (Math.random() - 0.5) * 2.0,
+          vy: dy * inv * (3.5 + f * 7.5) * speedMult + (Math.random() - 0.5) * 2.0,
+          vz: (2.2 + f * 6.8) * (isShrap ? 1.55 : 1.0),
           rx: (Math.random() - 0.5) * 0.5,
           ry: (Math.random() - 0.5) * 0.5,
           rz: r.yaw || 0,
@@ -716,7 +748,8 @@ export class DestructionWorld {
           material: r.material,
           scorch: r.scorch,
           burn: 0,
-          heavy: false,
+          heavy: isShrap,
+          shrapnel: isShrap,
           sourceBuilding: -1,
         });
         this.rubble.splice(i, 1);
@@ -772,7 +805,7 @@ export class DestructionWorld {
     return hitBlocks.length;
   }
 
-  destroyBlock(b, vx = 0, vy = 0, vz = 1.0, shatter = false, cohesiveFall = false) {
+  destroyBlock(b, vx = 0, vy = 0, vz = 1.0, shatter = false, cohesiveFall = false, shrapnel = false) {
     if (!b.alive) return;
     b.alive = false;
     b.collapsing = false;
@@ -828,7 +861,8 @@ export class DestructionWorld {
         scorch: b.scorch,
         frozen: b.frozen || 0,
         burn: b.burn > 0 ? b.burn * 0.5 : 0,
-        heavy: cohesiveFall || (!shatter && !isFrozen && b.mass > 0.85),
+        heavy: shrapnel || cohesiveFall || (!shatter && !isFrozen && b.mass > 0.85),
+        shrapnel,
         sourceBuilding: b.buildingId,
       });
     }
@@ -891,9 +925,11 @@ export class DestructionWorld {
     // Tighter collision radius so adjacent 1-unit grid blocks never falsely overlap on spawn!
     const rad = Math.min(d.w, d.d, d.h) * 0.38;
     const mass = Math.max(0.25, d.w * d.d * d.h);
-    const vx = clamp(d.vx, -15, 15);
-    const vy = clamp(d.vy, -15, 15);
-    const vz = clamp(d.vz, -34, 16);
+    const maxH = d.shrapnel ? 42 : 15;
+    const maxUp = d.shrapnel ? 28 : 16;
+    const vx = clamp(d.vx, -maxH, maxH);
+    const vy = clamp(d.vy, -maxH, maxH);
+    const vz = clamp(d.vz, -34, maxUp);
     this.debris.push({ ...d, vx, vy, vz, rad, mass, age: 0, bounces: 0 });
   }
 
@@ -1222,6 +1258,97 @@ export class DestructionWorld {
     ch.aliveCount = 0;
   }
 
+  // Slice intact building blocks cleanly into a solid tumbling architectural chunk (used by Laser Grid!)
+  spawnDicedChunk(bldg, compBlocks, initVx = 0, initVy = 0, initVz = 0.25) {
+    if (!compBlocks || compBlocks.length === 0) return null;
+    if (compBlocks.length === 1) {
+      this.destroyBlock(compBlocks[0], initVx, initVy, Math.max(0.4, initVz), false, true);
+      return null;
+    }
+    const len = Math.hypot(initVx, initVy);
+    const tipX = len > 0.05 ? initVx / len : Math.cos(bldg.id * 1.7 + compBlocks[0].gx);
+    const tipY = len > 0.05 ? initVy / len : Math.sin(bldg.id * 1.7 + compBlocks[0].gy);
+    this._spawnFallingChunk(bldg, compBlocks, tipX, tipY);
+    const ch = this.fallingChunks[this.fallingChunks.length - 1];
+    if (ch) {
+      ch.vx = clamp(initVx, -4.8, 4.8);
+      ch.vy = clamp(initVy, -4.8, 4.8);
+      ch.vz = clamp(initVz, -2.5, 2.5);
+      ch.angVel = clamp(0.18 + len * 0.08, 0.14, 0.45);
+    }
+    return ch;
+  }
+
+  // Break blocks off a falling or soft-resting chunk when struck by another chunk, fast debris, boulder, or blast!
+  damageChunkAt(ch, hx, hy, hz, radius, impVx = 0, impVy = 0, impVz = 2.0, shrapnel = false) {
+    if (!ch || ch.aliveCount <= 0) return 0;
+    fillAxisRotationMatrix(ch.axisX, ch.axisY, ch.angle, _chunkMat);
+    const m0 = _chunkMat[0], m1 = _chunkMat[1], m2 = _chunkMat[2];
+    const m3 = _chunkMat[3], m4 = _chunkMat[4], m5 = _chunkMat[5];
+    const m6 = _chunkMat[6], m7 = _chunkMat[7], m8 = _chunkMat[8];
+
+    const rSq = radius * radius;
+    let broken = 0;
+    const blocks = ch.blocks;
+    const stride = ch.aliveCount > 40 ? 2 : 1;
+
+    for (let k = 0; k < blocks.length; k++) {
+      const cb = blocks[k];
+      if (!cb.alive) continue;
+      const wx = ch.x + m0 * cb.lx + m1 * cb.ly + m2 * cb.lz;
+      const wy = ch.y + m3 * cb.lx + m4 * cb.ly + m5 * cb.lz;
+      const wz = ch.z + m6 * cb.lx + m7 * cb.ly + m8 * cb.lz;
+      const dx = wx - hx;
+      const dy = wy - hy;
+      const dz = wz - hz;
+      if (dx * dx + dy * dy + dz * dz <= rSq) {
+        cb.alive = false;
+        ch.aliveCount--;
+        if (ch.aliveSet) ch.aliveSet.delete(packGridKey(cb.gx, cb.gy, cb.gz));
+        broken++;
+        if (cb.exterior || k % stride === 0) {
+          const d = Math.max(0.2, Math.hypot(dx, dy, dz));
+          const spread = shrapnel ? 9.0 : 2.6;
+          this.spawnDebris({
+            x: wx,
+            y: wy,
+            z: Math.max(0.24, wz),
+            w: cb.w * 0.86,
+            d: cb.d * 0.86,
+            h: cb.h * 0.84,
+            vx: impVx + (dx / d) * spread + (Math.random() - 0.5) * 2.2,
+            vy: impVy + (dy / d) * spread + (Math.random() - 0.5) * 2.2,
+            vz: Math.max(1.2, impVz + (dz / d) * (shrapnel ? 6.0 : 1.8) + Math.random() * 1.8),
+            rx: (Math.random() - 0.5) * 0.6,
+            ry: (Math.random() - 0.5) * 0.6,
+            rz: (Math.random() - 0.5) * 0.6,
+            vrx: (Math.random() - 0.5) * 4.8,
+            vry: (Math.random() - 0.5) * 4.8,
+            vrz: (Math.random() - 0.5) * 4.0,
+            material: cb.material,
+            scorch: clamp(cb.scorch + 0.12, 0, 1),
+            frozen: cb.frozen || 0,
+            burn: 0,
+            heavy: true,
+            shrapnel,
+            sourceBuilding: ch.buildingId,
+          });
+        }
+      }
+    }
+
+    if (broken > 0) {
+      ch.resting = false;
+      ch.impacted = true;
+      ch.vx = clamp(ch.vx + impVx * 0.16, -7.5, 7.5);
+      ch.vy = clamp(ch.vy + impVy * 0.16, -7.5, 7.5);
+      ch.vz = Math.max(ch.vz, 0.8);
+      ch.angVel = clamp(ch.angVel + 0.28, -1.6, 1.6);
+      this.spawnDust(hx, hy, Math.max(0.25, hz), impVx * 0.2, impVy * 0.2, 1.2, 0.55, 1.3);
+    }
+    return broken;
+  }
+
   // Self-Calibrated Floor Capacity, Base Resistance, Anti-Pillar Stability & Whole-Chunk Toppling Solver
   solveBuildingStructure(bldg) {
     if (!bldg.fractured) return;
@@ -1547,38 +1674,66 @@ export class DestructionWorld {
       ch._comZ = ch.z + _chunkMat[6] * (ch.comLx || 0) + _chunkMat[7] * (ch.comLy || 0) + _chunkMat[8] * (ch.comLz || 1);
     }
 
-    // 0. Realistic damped FallingChunk <-> FallingChunk collisions (only when approaching, never runaway!)
+    // 0. Realistic damped FallingChunk <-> FallingChunk collisions (breaks resting chunks when another part hits them!)
     for (let i = 0; i < chunks.length; i++) {
       const a = chunks[i];
+      if (a.aliveCount <= 0) continue;
       for (let j = i + 1; j < chunks.length; j++) {
         const b = chunks[j];
+        if (b.aliveCount <= 0) continue;
+        if (a.resting && b.resting) continue;
+
         const dx = b._comX - a._comX;
         const dy = b._comY - a._comY;
         const dz = b._comZ - a._comZ;
-        const rSum = ((a.colR || 2.2) + (b.colR || 2.2)) * 0.82;
+        const rSum = ((a.colR || 2.2) + (b.colR || 2.2)) * 0.84;
         const dSq = dx * dx + dy * dy + dz * dz;
         if (dSq < rSum * rSum && dSq > 0.01) {
           const dist = Math.sqrt(dSq);
           const nx = dx / dist, ny = dy / dist;
-          const push = Math.min(0.14, (rSum - dist) * 0.18);
-          a.x -= nx * push; a.y -= ny * push;
-          b.x += nx * push; b.y += ny * push;
-
-          // Only apply collision impulse when actually approaching each other (vn < 0)!
           const rvx = b.vx - a.vx;
           const rvy = b.vy - a.vy;
+          const rvz = b.vz - a.vz;
+          const relSpd = Math.hypot(rvx, rvy, rvz);
+          const midX = (a._comX + b._comX) * 0.5;
+          const midY = (a._comY + b._comY) * 0.5;
+          const midZ = (a._comZ + b._comZ) * 0.5;
+
+          // If a moving chunk slams into a resting chunk (or hard mid-air impact), fracture the contact zone!
+          if ((a.resting || b.resting) && relSpd > 2.4) {
+            const hitR = clamp(1.4 + relSpd * 0.22, 1.8, 3.8);
+            if (a.resting) {
+              this.damageChunkAt(a, midX, midY, midZ, hitR, b.vx * 0.45, b.vy * 0.45, 2.0, false);
+            }
+            if (b.resting) {
+              this.damageChunkAt(b, midX, midY, midZ, hitR, a.vx * 0.45, a.vy * 0.45, 2.0, false);
+            }
+            if (this.audio && Math.random() < 0.65) this.audio.playCollapse(clamp(relSpd / 10, 0.4, 1.2));
+          } else if (relSpd > 5.5) {
+            this.damageChunkAt(a, midX, midY, midZ, 1.8, -nx * 2.2, -ny * 2.2, 1.5, false);
+            this.damageChunkAt(b, midX, midY, midZ, 1.8, nx * 2.2, ny * 2.2, 1.5, false);
+          }
+
+          const push = Math.min(0.14, (rSum - dist) * 0.18);
+          if (!a.resting) { a.x -= nx * push; a.y -= ny * push; }
+          if (!b.resting) { b.x += nx * push; b.y += ny * push; }
+
           const vn = rvx * nx + rvy * ny;
           if (vn < 0) {
             const imp = Math.min(3.0, -(1 + 0.22) * vn * 0.5);
-            a.vx = clamp(a.vx - nx * imp, -7.5, 7.5);
-            a.vy = clamp(a.vy - ny * imp, -7.5, 7.5);
-            b.vx = clamp(b.vx + nx * imp, -7.5, 7.5);
-            b.vy = clamp(b.vy + ny * imp, -7.5, 7.5);
+            if (!a.resting) {
+              a.vx = clamp(a.vx - nx * imp, -7.5, 7.5);
+              a.vy = clamp(a.vy - ny * imp, -7.5, 7.5);
+            }
+            if (!b.resting) {
+              b.vx = clamp(b.vx + nx * imp, -7.5, 7.5);
+              b.vy = clamp(b.vy + ny * imp, -7.5, 7.5);
+            }
           }
           a.impacted = true;
           b.impacted = true;
-          if (Math.random() < 0.25) {
-            this.spawnDust((a._comX + b._comX) * 0.5, (a._comY + b._comY) * 0.5, (a._comZ + b._comZ) * 0.5, (Math.random() - 0.5) * 1.8, (Math.random() - 0.5) * 1.8, 0.9, 0.5, 1.25);
+          if (Math.random() < 0.28) {
+            this.spawnDust(midX, midY, midZ, (Math.random() - 0.5) * 1.8, (Math.random() - 0.5) * 1.8, 0.9, 0.5, 1.25);
           }
         }
       }
@@ -1587,6 +1742,21 @@ export class DestructionWorld {
     for (let i = chunks.length - 1; i >= 0; i--) {
       const ch = chunks[i];
       ch.age += dt;
+
+      if (ch.aliveCount <= 0 || ch.z < -20) {
+        chunks.splice(i, 1);
+        continue;
+      }
+
+      // Soft-landed intact chunks rest peacefully on the ground until struck by another part or weapon!
+      if (ch.resting) {
+        ch.restAge = (ch.restAge || 0) + dt;
+        if (ch.restAge > 42.0) {
+          this._shatterRemainingChunk(ch);
+          chunks.splice(i, 1);
+        }
+        continue;
+      }
 
       // Cryo Bomb stasis pause: chunk freezes solid in mid-air before shattering!
       if ((ch.cryoPause || 0) > 0) {
@@ -1628,21 +1798,17 @@ export class DestructionWorld {
       ch.y += ch.vy * dt;
       ch.z += ch.vz * dt;
 
-      // Let fast-falling chunks crush through their touching bottom floors on impact instead of freezing intact!
-      // Slow/resting pivots still sit cleanly on the street while tipping over.
+      // Fast vertical slams crush through touching bottom blocks; soft pivots settle cleanly on the street!
       const pivotOnIsland = Math.abs(ch.x) <= WORLD_HALF + 1.2 && Math.abs(ch.y) <= WORLD_HALF + 1.2;
-      if (pivotOnIsland && ch.z < 0.28) {
-        if (ch.angle >= Math.PI * 0.44) {
-          ch.z -= 2.2 * dt;
-        } else if (preVz < -4.2) {
-          // Fast vertical slam: let kinetic energy pancake the touching bottom blocks cleanly!
+      if (pivotOnIsland && ch.z < 0.32) {
+        if (preVz < -4.4) {
           ch.vz *= 0.68;
         } else {
-          ch.z = 0.28;
-          if (ch.vz < 0) ch.vz *= -0.08;
+          ch.z = 0.32;
+          if (ch.vz < 0) ch.vz = 0;
         }
-        ch.vx *= Math.exp(-3.8 * dt);
-        ch.vy *= Math.exp(-3.8 * dt);
+        ch.vx *= Math.exp(-4.2 * dt);
+        ch.vy *= Math.exp(-4.2 * dt);
       }
 
       fillAxisRotationMatrix(ch.axisX, ch.axisY, ch.angle, _chunkMat);
@@ -1651,6 +1817,8 @@ export class DestructionWorld {
       const m6 = _chunkMat[6], m7 = _chunkMat[7], m8 = _chunkMat[8];
 
       let groundImpacts = 0;
+      let softGroundContacts = 0;
+      let softGroundPen = 0;
       const blocks = ch.blocks;
       const spawnStride = ch.aliveCount > 45 ? 2 : 1;
 
@@ -1674,57 +1842,64 @@ export class DestructionWorld {
         const bvz = clamp(rawBvz, -24, 6);
         const downSpeed = Math.max(0, -rawBvz);
 
-        // 1. Ground contact -> any touching block breaks IMMEDIATELY if falling with speed (or penetrating street),
-        //    so bottom/corner impacts crush progressively without waiting for the entire chunk to land!
-        const crushReach = downSpeed >= 4.0 ? clamp((downSpeed - 3.6) * 0.14, 0.22, 1.15) : 0;
+        // 1. Ground contact:
+        //    - FAST impact (downSpeed >= 4.4): crush touching bottom blocks progressively into debris!
+        //    - SOFT landing (downSpeed < 4.4): keep the block INTACT so the chunk lays on the street until hit!
+        const crushReach = downSpeed >= 4.4 ? clamp((downSpeed - 4.0) * 0.14, 0.22, 1.15) : 0.04;
         if (onIsland && wz <= cb.h * (0.5 + crushReach)) {
-          cb.alive = false;
-          ch.aliveCount--;
-          ch.impacted = true;
-          if (ch.aliveSet) ch.aliveSet.delete(packGridKey(cb.gx, cb.gy, cb.gz));
-          groundImpacts++;
+          if (downSpeed >= 4.4) {
+            cb.alive = false;
+            ch.aliveCount--;
+            ch.impacted = true;
+            if (ch.aliveSet) ch.aliveSet.delete(packGridKey(cb.gx, cb.gy, cb.gz));
+            groundImpacts++;
 
-          const spread = 1.8 + Math.min(2.6, downSpeed * 0.16);
-          if (cb.exterior || k % spawnStride === 0) {
-            this.spawnDebris({
-              x: wx,
-              y: wy,
-              z: Math.max(0.22, wz),
-              w: cb.w * 0.84,
-              d: cb.d * 0.84,
-              h: cb.h * 0.8,
-              vx: clamp(bvx * 0.28, -5.8, 5.8) + (Math.random() - 0.5) * spread,
-              vy: clamp(bvy * 0.28, -5.8, 5.8) + (Math.random() - 0.5) * spread,
-              vz: clamp(Math.abs(bvz) * 0.14 + 0.65 + Math.random() * 0.9, 0.7, 3.8),
-              rx: (Math.random() - 0.5) * 0.5,
-              ry: (Math.random() - 0.5) * 0.5,
-              rz: (Math.random() - 0.5) * 0.5,
-              vrx: (Math.random() - 0.5) * 4.2,
-              vry: (Math.random() - 0.5) * 4.2,
-              vrz: (Math.random() - 0.5) * 3.5,
-              material: cb.material,
-              scorch: cb.scorch,
-              frozen: cb.frozen || 0,
-              burn: 0,
-              heavy: true,
-              sourceBuilding: ch.buildingId,
-            });
-          }
+            const spread = 1.8 + Math.min(2.6, downSpeed * 0.16);
+            if (cb.exterior || k % spawnStride === 0) {
+              this.spawnDebris({
+                x: wx,
+                y: wy,
+                z: Math.max(0.22, wz),
+                w: cb.w * 0.84,
+                d: cb.d * 0.84,
+                h: cb.h * 0.8,
+                vx: clamp(bvx * 0.28, -5.8, 5.8) + (Math.random() - 0.5) * spread,
+                vy: clamp(bvy * 0.28, -5.8, 5.8) + (Math.random() - 0.5) * spread,
+                vz: clamp(Math.abs(bvz) * 0.14 + 0.65 + Math.random() * 0.9, 0.7, 3.8),
+                rx: (Math.random() - 0.5) * 0.5,
+                ry: (Math.random() - 0.5) * 0.5,
+                rz: (Math.random() - 0.5) * 0.5,
+                vrx: (Math.random() - 0.5) * 4.2,
+                vry: (Math.random() - 0.5) * 4.2,
+                vrz: (Math.random() - 0.5) * 3.5,
+                material: cb.material,
+                scorch: cb.scorch,
+                frozen: cb.frozen || 0,
+                burn: 0,
+                heavy: true,
+                sourceBuilding: ch.buildingId,
+              });
+            }
 
-          if (groundImpacts <= 5 || Math.random() < 0.35) {
-            const side = Math.random() < 0.5 ? 1 : -1;
-            this.spawnDust(
-              wx + (Math.random() - 0.5) * 0.4,
-              wy + (Math.random() - 0.5) * 0.4,
-              0.24,
-              ch.tipX * (1.4 + Math.random() * 2.0) + (-ch.tipY * side) * (1.0 + Math.random() * 1.6),
-              ch.tipY * (1.4 + Math.random() * 2.0) + (ch.tipX * side) * (1.0 + Math.random() * 1.6),
-              0.65 + Math.random() * 1.25,
-              0.56 + Math.random() * 0.52,
-              1.65 + Math.random() * 0.95
-            );
+            if (groundImpacts <= 5 || Math.random() < 0.35) {
+              const side = Math.random() < 0.5 ? 1 : -1;
+              this.spawnDust(
+                wx + (Math.random() - 0.5) * 0.4,
+                wy + (Math.random() - 0.5) * 0.4,
+                0.24,
+                ch.tipX * (1.4 + Math.random() * 2.0) + (-ch.tipY * side) * (1.0 + Math.random() * 1.6),
+                ch.tipY * (1.4 + Math.random() * 2.0) + (ch.tipX * side) * (1.0 + Math.random() * 1.6),
+                0.65 + Math.random() * 1.25,
+                0.56 + Math.random() * 0.52,
+                1.65 + Math.random() * 0.95
+              );
+            }
+            continue;
+          } else {
+            softGroundContacts++;
+            const pen = cb.h * 0.5 - wz;
+            if (pen > softGroundPen) softGroundPen = pen;
           }
-          continue;
         }
 
         // 2. Domino collision with OTHER standing buildings!
@@ -1764,6 +1939,22 @@ export class DestructionWorld {
               0.52 + Math.random() * 0.36, 1.3
             );
           }
+        }
+      }
+
+      if (softGroundContacts > 0 && groundImpacts === 0) {
+        if (softGroundPen > 0) ch.z += Math.min(softGroundPen, 0.65);
+        if (ch.vz < 0) ch.vz = 0;
+        ch.vx *= Math.exp(-6.5 * dt);
+        ch.vy *= Math.exp(-6.5 * dt);
+        ch.angVel *= Math.exp(-6.0 * dt);
+        if (Math.abs(ch.vz) < 0.5 && Math.hypot(ch.vx, ch.vy) < 0.7 && Math.abs(ch.angVel) < 0.28 && ch.age > 0.22) {
+          ch.resting = true;
+          ch.restAge = 0;
+          ch.vx = 0;
+          ch.vy = 0;
+          ch.vz = 0;
+          ch.angVel = 0;
         }
       }
 
@@ -1814,7 +2005,7 @@ export class DestructionWorld {
         }
       }
 
-      if (ch.aliveCount <= 0 || ch.age > 9.5 || ch.z < -20) {
+      if (ch.aliveCount <= 0 || ch.age > 12.0 || ch.z < -20) {
         chunks.splice(i, 1);
       }
     }
@@ -2162,38 +2353,78 @@ export class DestructionWorld {
 
       const speedSq = d.vx * d.vx + d.vy * d.vy + d.vz * d.vz;
       if (speedSq > 4.0 && d.z > 0.28) {
-        const shouldDamage = d.heavy && speedSq > 22;
+        const isShrap = !!d.shrapnel && speedSq > 48;
+        const shouldDamage = isShrap || (d.heavy && speedSq > 22) || speedSq > 140;
         const hit = this.hitTestPoint(d.x, d.y, d.z, shouldDamage);
         if (hit) {
           const hitBldgId = typeof hit === 'object' ? (hit.buildingId ?? hit.id) : -1;
-          if (hitBldgId !== d.sourceBuilding || d.age > 0.24) {
+          if (hitBldgId !== d.sourceBuilding || d.age > 0.18) {
+            let punchedThrough = false;
             if (shouldDamage && typeof hit === 'object' && hit.alive && !hit.collapsing) {
-              const impactDmg = Math.sqrt(speedSq) * 4.5;
+              const spd = Math.sqrt(speedSq);
+              const impactDmg = spd * (isShrap ? 16.5 : 5.5);
               hit.hp -= impactDmg;
-              hit.scorch = clamp(hit.scorch + 0.14, 0, 1);
-              d.heavy = false;
+              hit.scorch = clamp(hit.scorch + (isShrap ? 0.35 : 0.14), 0, 1);
+              const tb = this.city.buildings.get(hit.buildingId);
+              if (tb) {
+                tb.swayVelX += d.vx * (isShrap ? 0.045 : 0.015);
+                tb.swayVelY += d.vy * (isShrap ? 0.045 : 0.015);
+              }
               if (hit.hp <= 0) {
-                this.destroyBlock(hit, d.vx * 0.85, d.vy * 0.85, 0.9, false);
-                const tb = this.city.buildings.get(hit.buildingId);
+                this.destroyBlock(hit, d.vx * (isShrap ? 0.55 : 0.72), d.vy * (isShrap ? 0.55 : 0.72), 1.4, isShrap);
                 if (tb) {
                   tb.lastImpact = { x: d.x, y: d.y, z: d.z };
                   tb.dirty = true;
                 }
+                if (isShrap) {
+                  punchedThrough = true;
+                  d.vx *= 0.72;
+                  d.vy *= 0.72;
+                  d.vz *= 0.72;
+                  if (Math.random() < 0.45) this.spawnSparks(d.x, d.y, d.z, 3, 9.0);
+                }
+              } else if (!isShrap) {
+                d.heavy = false;
               }
             }
-            // Bounce cleanly off standing facade instead of passing through
-            d.x = prevX;
-            d.y = prevY;
-            d.vx *= -0.42;
-            d.vy *= -0.42;
-            d.vz *= 0.45;
+            if (!punchedThrough) {
+              // Bounce cleanly off standing facade instead of passing through
+              d.x = prevX;
+              d.y = prevY;
+              d.vx *= -0.42;
+              d.vy *= -0.42;
+              d.vz *= 0.45;
+              d.shrapnel = false;
+            }
             d.vrx += (Math.random() - 0.5) * 3.0;
             d.vry += (Math.random() - 0.5) * 3.0;
             if (this.audio && speedSq > 16 && Math.random() < 0.35) {
               this.audio.playClack(clamp(Math.sqrt(speedSq) / 14, 0.2, 1));
             }
-            if (speedSq > 20 && Math.random() < 0.4) {
-              this.spawnDust(d.x, d.y, d.z, d.vx * 0.3, d.vy * 0.3, 0.7, 0.36, 0.9);
+            if (speedSq > 20 && Math.random() < 0.45) {
+              this.spawnDust(d.x, d.y, d.z, d.vx * 0.3, d.vy * 0.3, 0.7, 0.38, 0.95);
+            }
+          }
+        } else if ((isShrap || speedSq > 32) && this.fallingChunks.length > 0) {
+          // Fast debris / shrapnel hitting a resting chunk on the ground breaks the struck corner!
+          for (let ci = this.fallingChunks.length - 1; ci >= 0; ci--) {
+            const ch = this.fallingChunks[ci];
+            if (!ch.resting || ch.aliveCount <= 0) continue;
+            const cr = (ch.colR || 2.2) + 0.6;
+            const cdx = d.x - (ch._comX ?? ch.x);
+            const cdy = d.y - (ch._comY ?? ch.y);
+            const cdz = d.z - (ch._comZ ?? ch.z);
+            if (cdx * cdx + cdy * cdy + cdz * cdz < cr * cr) {
+              const hitRad = isShrap ? 2.4 : 1.45;
+              const broke = this.damageChunkAt(ch, d.x, d.y, d.z, hitRad, d.vx * 0.4, d.vy * 0.4, 2.2, false);
+              if (broke > 0) {
+                d.vx *= 0.5;
+                d.vy *= 0.5;
+                d.vz = Math.abs(d.vz) * 0.35 + 1.2;
+                d.shrapnel = false;
+                if (ch.aliveCount <= 0) this.fallingChunks.splice(ci, 1);
+                break;
+              }
             }
           }
         }
