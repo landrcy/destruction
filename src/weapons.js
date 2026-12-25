@@ -1864,6 +1864,7 @@ export class WeaponSystem {
         for (let k = 0; k < this.world.fallingChunks.length; k++) {
           const ch = this.world.fallingChunks[k];
           if (Math.hypot(ch.x - g.x, ch.y - g.y) <= rad * 1.25) {
+            ch.resting = false;
             ch.gravLift = 0.22;
             const pullZ = (targetZ - ch.z) * 2.8;
             ch.vz = clamp(ch.vz + (pullZ - ch.vz * 1.8) * dt, -3, 14);
@@ -1904,6 +1905,7 @@ export class WeaponSystem {
         for (let k = 0; k < this.world.fallingChunks.length; k++) {
           const ch = this.world.fallingChunks[k];
           if (Math.hypot(ch.x - g.x, ch.y - g.y) <= rad * 1.35) {
+            ch.resting = false;
             ch.gravLift = 0.22;
             ch.vz *= Math.exp(-7 * dt);
           }
@@ -1916,11 +1918,12 @@ export class WeaponSystem {
           }
         }
       } else if (!g.slammed) {
-        // Phase 3: HYPER-GRAVITY SLAM — drive everything straight down into the pavement!
+        // Phase 3: HYPER-GRAVITY SLAM — drive everything straight down into the pavement so NOTHING stays floating!
         g.slammed = true;
         for (let k = 0; k < this.world.fallingChunks.length; k++) {
           const ch = this.world.fallingChunks[k];
-          if (Math.hypot(ch.x - g.x, ch.y - g.y) <= rad * 1.4) {
+          if (Math.hypot(ch.x - g.x, ch.y - g.y) <= rad * 2.2) {
+            ch.resting = false;
             ch.gravLift = 0;
             ch.vz = -28;
             ch.angVel = Math.min(2.2, ch.angVel + 0.7);
@@ -1928,21 +1931,21 @@ export class WeaponSystem {
         }
         for (let k = 0; k < this.world.debris.length; k++) {
           const d = this.world.debris[k];
-          if (Math.hypot(d.x - g.x, d.y - g.y) <= rad * 1.4) {
+          if (Math.hypot(d.x - g.x, d.y - g.y) <= rad * 2.2) {
             d.gravLift = 0;
             d.vz = -30;
           }
         }
         for (let k = 0; k < this.world.city.cars.length; k++) {
           const car = this.world.city.cars[k];
-          if (car.alive && Math.hypot(car.x - g.x, car.y - g.y) <= rad * 1.35) {
+          if (car.alive && Math.hypot(car.x - g.x, car.y - g.y) <= rad * 2.0) {
             car.vz = -22;
           }
         }
         if (this.world.city.boats) {
           for (let k = 0; k < this.world.city.boats.length; k++) {
             const bt = this.world.city.boats[k];
-            if (bt.alive && Math.hypot(bt.x - g.x, bt.y - g.y) <= rad * 1.35) {
+            if (bt.alive && Math.hypot(bt.x - g.x, bt.y - g.y) <= rad * 2.0) {
               bt.vz = -22;
             }
           }

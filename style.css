@@ -70,18 +70,18 @@ body {
 /* Top HUD Overlay */
 .hud-top {
   position: fixed;
-  top: max(14px, env(safe-area-inset-top));
-  left: max(16px, env(safe-area-inset-left));
-  right: max(16px, env(safe-area-inset-right));
+  top: max(6px, env(safe-area-inset-top));
+  left: max(10px, env(safe-area-inset-left));
+  right: max(10px, env(safe-area-inset-right));
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
+  justify-content: flex-end;
+  gap: 8px;
   pointer-events: none;
   z-index: 10;
 }
 
-/* Top-Right Controls */
+/* Top Controls */
 .controls-group {
   pointer-events: auto;
   display: flex;
@@ -332,153 +332,22 @@ body {
 }
 
 /* Subtle Desktop Controls Hint beneath Brand Card */
-.brand-stack {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-}
-
-.micro-legend {
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 9.5px;
-  letter-spacing: 0.04em;
-  color: var(--ink-muted);
-  background: var(--surface);
-  border: 1px solid var(--border-soft);
-  padding: 3px 7px;
-  pointer-events: none;
-}
-
-.collapse-toast {
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: var(--ink);
-  background: var(--surface);
-  border: 1.5px solid var(--border);
-  border-left: 4px solid var(--accent);
-  padding: 5px 10px;
-  box-shadow: var(--shadow);
-  pointer-events: none;
-  opacity: 0;
-  transform: translateY(-4px);
-  transition: opacity 180ms ease, transform 180ms ease;
-}
-
-.collapse-toast.visible {
-  opacity: 1;
-  transform: translateY(0);
-}
-
-.collapse-toast.mega {
-  background: var(--accent);
-  color: #ffffff;
-  border-left-color: var(--border);
-}
-
-/* Minimalist Interactive World Minimap */
-.minimap-card {
-  position: fixed;
-  right: max(16px, env(safe-area-inset-right));
-  bottom: max(112px, calc(env(safe-area-inset-bottom) + 106px));
-  background: var(--surface);
-  border: 1.5px solid var(--border);
-  box-shadow: var(--shadow);
-  padding: 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  z-index: 10;
-  pointer-events: auto;
-}
-
-.minimap-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 9.5px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: var(--ink-muted);
-  padding: 0 2px;
-}
-
-#minimap-zone {
-  color: var(--ink);
-}
-
-#minimap-canvas {
-  display: block;
-  width: 160px;
-  height: 160px;
-  border: 1px solid var(--border-soft);
-  cursor: pointer;
-  touch-action: none;
-  background: var(--bg);
-}
-
-.minimap-bar {
-  display: flex;
-  align-items: stretch;
-  gap: 4px;
-}
-
-.minimap-btn {
-  flex: 1;
-  appearance: none;
-  background: transparent;
-  color: var(--ink);
-  border: 1px solid var(--border-soft);
-  padding: 4px 0;
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  cursor: pointer;
-  transition: background 100ms ease, color 100ms ease;
-}
-
-.minimap-btn:hover {
-  background: var(--invert-bg);
-  color: var(--invert-fg);
-  border-color: var(--border);
-}
-
-@media (max-width: 960px) {
-  .micro-legend {
-    display: none;
-  }
-}
-
 @media (max-width: 640px) {
   .hud-top {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 8px;
+    top: max(4px, env(safe-area-inset-top));
+    left: max(6px, env(safe-area-inset-left));
+    right: max(6px, env(safe-area-inset-right));
+    justify-content: flex-start;
   }
 
   .controls-group {
     justify-content: flex-start;
+    gap: 5px;
   }
 
   .pill-btn {
     padding: 6px 8px;
     font-size: 10px;
-  }
-
-  .minimap-card {
-    right: 10px;
-    bottom: 108px;
-    padding: 4px;
-  }
-
-  #minimap-canvas {
-    width: 104px;
-    height: 104px;
   }
 
   .weapon-btn {

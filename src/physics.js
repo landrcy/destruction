@@ -1185,13 +1185,10 @@ export class DestructionWorld {
     }
     this.spawnSparks(px, py, minZ + 0.5, Math.min(8, Math.max(3, Math.round(compBlocks.length * 0.12))), 7.2);
 
-    // Minimalist architectural collapse callout for major tower topples!
     if (bldg.isMegaTower && compBlocks.length >= 20) {
-      const mVal = chunkVal >= 1e9 ? `$${(chunkVal / 1e9).toFixed(2)}B` : `$${Math.round(chunkVal / 1e6)}M`;
-      this.pushEvent(`TAIPEI 101 COLLAPSE · +${mVal}`, true);
+      this.pushEvent('TAIPEI 101 COLLAPSE', true);
     } else if (compBlocks.length >= 16) {
-      const mVal = chunkVal >= 1e6 ? `$${Math.round(chunkVal / 1e6)}M` : `$${Math.round(chunkVal / 1e3)}K`;
-      this.pushEvent(`${(bldg.name || 'TOWER').toUpperCase()} TOPPLED · +${mVal}`, false);
+      this.pushEvent(`${(bldg.name || 'TOWER').toUpperCase()} TOPPLED`, false);
     }
 
     const spanX = Math.max(1, maxX - minX + 1);
@@ -1748,11 +1745,72 @@ export class DestructionWorld {
         continue;
       }
 
-      // Soft-landed intact chunks rest peacefully on the ground until struck by another part or weapon!
+      // Soft-landed chunks settle onto the street and slowly crumble bottom-up into 3D rubble piles
+      // (and still shatter faster if another falling chunk, debris, or weapon slams into them!)
       if (ch.resting) {
-        ch.restAge = (ch.restAge || 0) + dt;
-        if (ch.restAge > 42.0) {
-          this._shatterRemainingChunk(ch);
+        ch.crumbleAccum = (ch.crumbleAccum || 0) + dt;
+        const interval = ch.aliveCount > 24 ? 0.065 : 0.11;
+        if (ch.crumbleAccum >= interval) {
+          ch.crumbleAccum = 0;
+          fillAxisRotationMatrix(ch.axisX, ch.axisY, ch.angle, _chunkMat);
+          const m0 = _chunkMat[0], m1 = _chunkMat[1], m2 = _chunkMat[2];
+          const m3 = _chunkMat[3], m4 = _chunkMat[4], m5 = _chunkMat[5];
+          const m6 = _chunkMat[6], m7 = _chunkMat[7], m8 = _chunkMat[8];
+
+          // Pop 1–2 of the lowest surviving blocks each tick so the resting chunk gently crumbles into a 3D mound!
+          const toPop = ch.aliveCount > 28 ? 2 : 1;
+          for (let p = 0; p < toPop && ch.aliveCount > 0; p++) {
+            let bestBlock = null;
+            let bestZ = Infinity;
+            let bestWx = ch.x, bestWy = ch.y, bestWz = 0.3;
+            for (let k = 0; k < ch.blocks.length; k++) {
+              const cb = ch.blocks[k];
+              if (!cb.alive) continue;
+              const wz = ch.z + m6 * cb.lx + m7 * cb.ly + m8 * cb.lz;
+              if (wz < bestZ) {
+                bestZ = wz;
+                bestBlock = cb;
+                bestWx = ch.x + m0 * cb.lx + m1 * cb.ly + m2 * cb.lz;
+                bestWy = ch.y + m3 * cb.lx + m4 * cb.ly + m5 * cb.lz;
+                bestWz = wz;
+              }
+            }
+            if (!bestBlock) break;
+            bestBlock.alive = false;
+            ch.aliveCount--;
+            if (ch.aliveSet) ch.aliveSet.delete(packGridKey(bestBlock.gx, bestBlock.gy, bestBlock.gz));
+            this.spawnDebris({
+              x: bestWx,
+              y: bestWy,
+              z: Math.max(0.28, bestWz),
+              w: bestBlock.w * 0.86,
+              d: bestBlock.d * 0.86,
+              h: bestBlock.h * 0.84,
+              vx: (Math.random() - 0.5) * 2.2,
+              vy: (Math.random() - 0.5) * 2.2,
+              vz: 0.55 + Math.random() * 0.9,
+              rx: (Math.random() - 0.5) * 0.4,
+              ry: (Math.random() - 0.5) * 0.4,
+              rz: (Math.random() - 0.5) * 0.4,
+              vrx: (Math.random() - 0.5) * 3.0,
+              vry: (Math.random() - 0.5) * 3.0,
+              vrz: (Math.random() - 0.5) * 2.5,
+              material: bestBlock.material,
+              scorch: bestBlock.scorch,
+              frozen: bestBlock.frozen || 0,
+              burn: 0,
+              heavy: false,
+              sourceBuilding: ch.buildingId,
+            });
+            if (Math.random() < 0.45) {
+              this.spawnDust(bestWx, bestWy, Math.max(0.22, bestWz), (Math.random() - 0.5) * 1.4, (Math.random() - 0.5) * 1.4, 0.55, 0.44, 1.1);
+            }
+          }
+          // Let remaining upper mass settle gently downward as its bottom cubes crumble away
+          ch.z = Math.max(0.26, ch.z - 0.045);
+          if (this.audio && Math.random() < 0.28) this.audio.playClack(0.32);
+        }
+        if (ch.aliveCount <= 0) {
           chunks.splice(i, 1);
         }
         continue;
@@ -1942,7 +2000,7 @@ export class DestructionWorld {
         }
       }
 
-      if (softGroundContacts > 0 && groundImpacts === 0) {
+      if (!isGravLift && preVz <= 0.35 && softGroundContacts > 0 && groundImpacts === 0) {
         if (softGroundPen > 0) ch.z += Math.min(softGroundPen, 0.65);
         if (ch.vz < 0) ch.vz = 0;
         ch.vx *= Math.exp(-6.5 * dt);
@@ -1950,7 +2008,7 @@ export class DestructionWorld {
         ch.angVel *= Math.exp(-6.0 * dt);
         if (Math.abs(ch.vz) < 0.5 && Math.hypot(ch.vx, ch.vy) < 0.7 && Math.abs(ch.angVel) < 0.28 && ch.age > 0.22) {
           ch.resting = true;
-          ch.restAge = 0;
+          ch.crumbleAccum = 0;
           ch.vx = 0;
           ch.vy = 0;
           ch.vz = 0;
@@ -2555,6 +2613,56 @@ export class DestructionWorld {
         const u = clamp((r.age - (r.lifetime - fadeDur)) / fadeDur, 0, 1);
         r.scale = Math.max(0.02, 1 - u * u);
         r.alpha = Math.max(0, 1 - u);
+      }
+    }
+
+    // 3b. Gravity support check for elevated 3D rubble cubes (guarantees ZERO floating rubble after Gravity Bomb, blasts, or fading!)
+    this._rubbleSupportAccum = (this._rubbleSupportAccum || 0) + dt;
+    if (this._rubbleSupportAccum >= 0.14 && this.rubble.length > 0) {
+      this._rubbleSupportAccum = 0;
+      const invCell = 1 / 1.3;
+      this._clearSpatialGrid(this._rubbleGrid);
+      for (let i = 0; i < this.rubble.length; i++) {
+        const r = this.rubble[i];
+        this._insertSpatial2D(this._rubbleGrid, Math.floor(r.x * invCell), Math.floor(r.y * invCell), i);
+      }
+      for (let i = this.rubble.length - 1; i >= 0; i--) {
+        const r = this.rubble[i];
+        if (r.z <= 0.14) continue;
+        let supported = false;
+        const cx = Math.floor(r.x * invCell);
+        const cy = Math.floor(r.y * invCell);
+        for (let ox = -1; ox <= 1 && !supported; ox++) {
+          for (let oy = -1; oy <= 1 && !supported; oy++) {
+            const bucket = this._rubbleGrid.get(packCell2D(cx + ox, cy + oy));
+            if (!bucket) continue;
+            for (let bi = 0; bi < bucket.length; bi++) {
+              const j = bucket[bi];
+              if (j === i) continue;
+              const below = this.rubble[j];
+              if (!below || below.scale < 0.35) continue;
+              const bTop = below.z + below.h * below.scale;
+              if (bTop >= r.z - 0.18 && below.z < r.z - 0.05) {
+                const reach = (r.rad + below.rad) * 1.15;
+                if (Math.hypot(r.x - below.x, r.y - below.y) < reach) {
+                  supported = true;
+                  break;
+                }
+              }
+            }
+          }
+        }
+        if (!supported) {
+          this.spawnDebris({
+            x: r.x, y: r.y, z: r.z + r.h * 0.45,
+            w: r.w, d: r.d, h: r.h,
+            vx: (Math.random() - 0.5) * 0.9, vy: (Math.random() - 0.5) * 0.9, vz: -0.9,
+            rx: 0, ry: 0, rz: r.yaw || 0,
+            vrx: (Math.random() - 0.5) * 2.4, vry: (Math.random() - 0.5) * 2.4, vrz: 0,
+            material: r.material, scorch: r.scorch, burn: 0, heavy: false, sourceBuilding: -1,
+          });
+          this.rubble.splice(i, 1);
+        }
       }
     }
 

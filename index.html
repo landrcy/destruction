@@ -10,17 +10,12 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=3" />
 </head>
 <body>
   <canvas id="sim-canvas" aria-label="Isometric City Destruction Simulator"></canvas>
 
   <header class="hud-top">
-    <div class="brand-stack">
-      <div class="micro-legend">H PAN · WASD / R-DRAG · SCROLL ZOOM · Q/E ROTATE · Z REWIND</div>
-      <div class="collapse-toast" id="collapse-toast" aria-live="polite"></div>
-    </div>
-
     <div class="controls-group" role="toolbar" aria-label="Simulation controls">
       <button type="button" class="pill-btn" id="btn-pan" aria-pressed="false" title="Left-drag pan mode (H)">PAN</button>
       <button type="button" class="pill-btn" id="btn-rewind" aria-pressed="false" title="Rewind time (Toggle or Hold Z)">◀◀ REWIND</button>
@@ -36,19 +31,6 @@
 
   <div class="rewind-badge" id="rewind-badge" aria-live="polite">◀◀ REWINDING</div>
 
-  <aside class="minimap-card" aria-label="World map navigation">
-    <div class="minimap-header">
-      <span>WORLD MAP</span>
-      <span id="minimap-zone">DOWNTOWN</span>
-    </div>
-    <canvas id="minimap-canvas" width="160" height="160" title="Click or drag to pan anywhere in the world"></canvas>
-    <div class="minimap-bar">
-      <button type="button" class="minimap-btn" id="btn-zoom-out" title="Zoom out (−)" aria-label="Zoom out">−</button>
-      <button type="button" class="minimap-btn" id="btn-center" title="Recenter on city core (C)">CENTER</button>
-      <button type="button" class="minimap-btn" id="btn-zoom-in" title="Zoom in (+)" aria-label="Zoom in">+</button>
-    </div>
-  </aside>
-
   <div class="hud-bottom">
     <div class="status-strip">
       <div class="c4-actions" id="c4-actions">
@@ -63,6 +45,6 @@
     </div>
   </div>
 
-  <script type="module" src="src/main.js"></script>
+  <script type="module" src="src/main.js?v=3"></script>
 </body>
 </html>

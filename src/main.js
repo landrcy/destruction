@@ -1,6 +1,6 @@
 // Main App Controller — Loop, Rewind Time Mode, Hold-to-Aim, Camera Input & Megacity Lifecycle
 import { IsoCamera, clamp } from './math.js';
-import { generateCity, CITY_PRESETS, WORLD_HALF } from './city.js';
+import { generateCity, CITY_PRESETS } from './city.js';
 import { DestructionWorld } from './physics.js';
 import { SoundEngine } from './audio.js';
 import { WeaponSystem, WEAPONS, WEAPON_CATEGORIES } from './weapons.js';
@@ -33,7 +33,6 @@ let panLastY = 0;
 let activePointers = new Map();
 let pinchStartDist = 0;
 let pinchStartZoom = 14;
-let minimapDragging = false;
 
 // DOM refs
 const elHint = document.getElementById('weapon-hint');
@@ -47,9 +46,6 @@ const elThemeBtn = document.getElementById('btn-theme');
 const elAudioBtn = document.getElementById('btn-audio');
 const elTabs = document.getElementById('weapon-tabs');
 const elDock = document.getElementById('weapon-dock');
-const elMinimap = document.getElementById('minimap-canvas');
-const minimapCtx = elMinimap ? elMinimap.getContext('2d') : null;
-const elMinimapZone = document.getElementById('minimap-zone');
 
 // Crisp minimalist architectural line-art icons for all 24 weapons
 const WEAPON_ICONS = {
@@ -95,7 +91,7 @@ function setPanMode(next) {
     weapons.cannon.active = false;
     weapons.hover = null;
     audio.stopLaser();
-    elHint.textContent = 'PAN MODE: Left-drag anywhere or use the World Map to explore Town, Rivers & Suburbs (press H or pick a weapon to fire)';
+    elHint.textContent = 'PAN MODE: Left-drag anywhere to explore Downtown, Town, Rivers & Suburbs (press H or pick a weapon to fire)';
   } else if (weapons) {
     elHint.textContent = weapons.getActiveWeapon().hint;
   }
@@ -200,227 +196,11 @@ function stopRewindMode() {
   elRewindBadge.classList.remove('visible');
 }
 
-function formatMoney(v) {
-  if (v >= 1e9) return `$${(v / 1e9).toFixed(2)}B`;
-  if (v >= 1e6) return `$${Math.round(v / 1e6)}M`;
-  if (v >= 1e3) return `$${Math.round(v / 1e3)}K`;
-  return '$0';
-}
-
-function getZoneLabel(wx, wy) {
-  if (city && city.rivers) {
-    for (const rv of city.rivers) {
-      const d = rv.axis === 'x' ? Math.abs(wx - rv.pos) : Math.abs(wy - rv.pos);
-      if (d <= rv.width * 0.9) return 'RIVER';
-    }
-  }
-  const dist = Math.hypot(wx, wy);
-  if (dist < 56) return 'DOWNTOWN';
-  if (dist < 92) return 'TOWN';
-  if (dist < 136) return 'SUBURBS';
-  return 'COUNTRYSIDE';
-}
-
-const minimapBg = document.createElement('canvas');
-const minimapBgCtx = minimapBg.getContext('2d');
-let minimapCacheKey = '';
-
-function rebuildMinimapCache() {
-  if (!elMinimap || !world || !city) return;
-  const W = elMinimap.width;
-  const H = elMinimap.height;
-  if (minimapBg.width !== W || minimapBg.height !== H) {
-    minimapBg.width = W;
-    minimapBg.height = H;
-  }
-  const ctx = minimapBgCtx;
-  const pad = 6;
-  const span = WORLD_HALF * 2;
-  const inner = W - pad * 2;
-  const scale = inner / span;
-  const dark = theme === 'dark';
-
-  const toX = (wx) => pad + (wx + WORLD_HALF) * scale;
-  const toY = (wy) => pad + (wy + WORLD_HALF) * scale;
-
-  ctx.clearRect(0, 0, W, H);
-  ctx.fillStyle = dark ? '#14171f' : '#f3f2ec';
-  ctx.fillRect(0, 0, W, H);
-
-  // Concentric landscape zones: Countryside meadow -> Suburbs -> Town -> EXPANDED Downtown core
-  ctx.fillStyle = dark ? '#16251c' : '#ddeada';
-  ctx.fillRect(pad, pad, inner, inner);
-
-  ctx.fillStyle = dark ? '#18241d' : '#e8f0e6';
-  ctx.beginPath();
-  ctx.arc(W * 0.5, H * 0.5, 136 * scale, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.fillStyle = dark ? '#1b1f29' : '#f4f3ed';
-  ctx.beginPath();
-  ctx.arc(W * 0.5, H * 0.5, 92 * scale, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.strokeStyle = dark ? 'rgba(229,231,235,0.16)' : 'rgba(22,23,26,0.16)';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.arc(W * 0.5, H * 0.5, 56 * scale, 0, Math.PI * 2);
-  ctx.stroke();
-
-  // Parks & lawns
-  ctx.fillStyle = dark ? '#1f3326' : '#d2e4ce';
-  for (let i = 0; i < city.parks.length; i++) {
-    const p = city.parks[i];
-    ctx.fillRect(
-      toX(p.minX),
-      toY(p.minY),
-      Math.max(1.2, (p.maxX - p.minX) * scale),
-      Math.max(1.2, (p.maxY - p.minY) * scale)
-    );
-  }
-
-  // 3 Grand Rivers
-  ctx.fillStyle = dark ? '#1d3244' : '#b8d3e6';
-  for (let i = 0; i < city.rivers.length; i++) {
-    const rv = city.rivers[i];
-    if (rv.axis === 'x') {
-      ctx.fillRect(toX(rv.pos - rv.width * 0.5), pad, Math.max(2.5, rv.width * scale), inner);
-    } else {
-      ctx.fillRect(pad, toY(rv.pos - rv.width * 0.5), inner, Math.max(2.5, rv.width * scale));
-    }
-  }
-
-  // Standing buildings (cached cleanly so live ticks cost ~0ms!)
-  const bList = city.buildingList;
-  for (let i = 0; i < bList.length; i++) {
-    const b = bList[i];
-    if (b.blueprint && b.blueprint.kind === 'tree') continue;
-    let hasAlive = !b.fractured;
-    if (!hasAlive) {
-      for (let j = 0; j < b.blocks.length; j++) {
-        if (b.blocks[j].alive) {
-          hasAlive = true;
-          break;
-        }
-      }
-    }
-    if (!hasAlive) continue;
-    const bd = b.bounds;
-    const bx = toX(bd.minX);
-    const by = toY(bd.minY);
-    const bw = Math.max(1.4, (bd.maxX - bd.minX) * scale);
-    const bh = Math.max(1.4, (bd.maxY - bd.minY) * scale);
-    if (b.isMegaTower) {
-      ctx.fillStyle = dark ? '#5eead4' : '#0f766e';
-      ctx.fillRect(bx - 1.2, by - 1.2, bw + 2.4, bh + 2.4);
-    } else if (b.blueprint && b.blueprint.kind === 'house') {
-      ctx.fillStyle = dark ? '#64748b' : '#7b807c';
-      ctx.fillRect(bx, by, bw, bh);
-    } else {
-      ctx.fillStyle = dark ? '#9ca3af' : '#2c2f36';
-      ctx.fillRect(bx, by, bw, bh);
-    }
-  }
-}
-
-function renderMinimap() {
-  if (!minimapCtx || !world || !city) return;
-  const key = `${city.seed}:${city.presetId}:${city.includeTaipei101}:${theme}:${world.destroyedBlocks}`;
-  if (key !== minimapCacheKey) {
-    minimapCacheKey = key;
-    rebuildMinimapCache();
-  }
-
-  const ctx = minimapCtx;
-  const W = elMinimap.width;
-  const H = elMinimap.height;
-  const pad = 6;
-  const span = WORLD_HALF * 2;
-  const inner = W - pad * 2;
-  const scale = inner / span;
-  const dark = theme === 'dark';
-
-  const toX = (wx) => pad + (wx + WORLD_HALF) * scale;
-  const toY = (wy) => pad + (wy + WORLD_HALF) * scale;
-
-  ctx.clearRect(0, 0, W, H);
-  ctx.drawImage(minimapBg, 0, 0);
-
-  // Moving boats on all 3 rivers
-  ctx.fillStyle = dark ? '#f87171' : '#dc2626';
-  for (let i = 0; i < city.boats.length; i++) {
-    const bt = city.boats[i];
-    if (!bt.alive) continue;
-    ctx.fillRect(toX(bt.x) - 0.9, toY(bt.y) - 0.9, 1.8, 1.8);
-  }
-
-  // Camera ground viewport quad (rotates live with Q/E!)
-  const c0 = camera.screenToPlane(0, 0, 0);
-  const c1 = camera.screenToPlane(camera.width, 0, 0);
-  const c2 = camera.screenToPlane(camera.width, camera.height, 0);
-  const c3 = camera.screenToPlane(0, camera.height, 0);
-  ctx.strokeStyle = dark ? '#f87171' : '#ef4444';
-  ctx.fillStyle = dark ? 'rgba(248,113,113,0.13)' : 'rgba(239,68,68,0.11)';
-  ctx.lineWidth = 1.25;
-  ctx.beginPath();
-  ctx.moveTo(toX(c0.x), toY(c0.y));
-  ctx.lineTo(toX(c1.x), toY(c1.y));
-  ctx.lineTo(toX(c2.x), toY(c2.y));
-  ctx.lineTo(toX(c3.x), toY(c3.y));
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-
-  // Camera center crosshair dot
-  const cxm = toX(camera.cx);
-  const cym = toY(camera.cy);
-  ctx.fillStyle = dark ? '#f87171' : '#ef4444';
-  ctx.beginPath();
-  ctx.arc(cxm, cym, 2.2, 0, Math.PI * 2);
-  ctx.fill();
-
-  if (elMinimapZone) {
-    elMinimapZone.textContent = getZoneLabel(camera.cx, camera.cy);
-  }
-}
-
-function panFromMinimapEvent(e) {
-  if (!elMinimap) return;
-  const rect = elMinimap.getBoundingClientRect();
-  const pad = 6;
-  const nx = clamp((e.clientX - rect.left - pad) / (rect.width - pad * 2), 0, 1);
-  const ny = clamp((e.clientY - rect.top - pad) / (rect.height - pad * 2), 0, 1);
-  const wx = (nx - 0.5) * WORLD_HALF * 2;
-  const wy = (ny - 0.5) * WORLD_HALF * 2;
-  camera.panToWorld(wx, wy, true);
-  renderMinimap();
-}
-
-const elToast = document.getElementById('collapse-toast');
-let displayDamage = 0;
-let lastEventId = null;
 let lastHudTick = 0;
 function updateHUD(force = false) {
   const now = performance.now();
   if (!force && now - lastHudTick < 55) return;
   lastHudTick = now;
-
-  if (elToast && world.eventBanner) {
-    const ev = world.eventBanner;
-    const age = now - ev.time;
-    if (age < 2400) {
-      if (ev.id !== lastEventId) {
-        lastEventId = ev.id;
-        elToast.textContent = ev.text;
-        elToast.classList.toggle('mega', !!ev.accent);
-      }
-      elToast.classList.add('visible');
-    } else {
-      elToast.classList.remove('visible');
-    }
-  } else if (elToast) {
-    elToast.classList.remove('visible');
-  }
 
   const c4Count = weapons.c4s.length;
   elC4Bar.classList.toggle('visible', c4Count > 0);
@@ -435,8 +215,6 @@ function updateHUD(force = false) {
   if (rew) {
     elRewindBadge.textContent = `◀◀ REWINDING · ${world.getHistorySeconds().toFixed(1)}s`;
   }
-
-  renderMinimap();
 }
 
 function setTheme(next) {
@@ -444,7 +222,6 @@ function setTheme(next) {
   document.documentElement.dataset.theme = theme;
   renderer.setTheme(theme);
   elThemeBtn.textContent = theme === 'dark' ? 'PAPER' : 'INK';
-  renderMinimap();
   try {
     localStorage.setItem('destruction-theme', theme);
   } catch (_) {}
@@ -514,45 +291,6 @@ document.getElementById('btn-detonate').addEventListener('click', () => {
 document.getElementById('btn-c4-clear').addEventListener('click', () => {
   weapons.clearC4();
 });
-
-// Minimap & Zoom/Center controls
-if (elMinimap) {
-  elMinimap.addEventListener('pointerdown', (e) => {
-    e.stopPropagation();
-    elMinimap.setPointerCapture(e.pointerId);
-    minimapDragging = true;
-    panFromMinimapEvent(e);
-  });
-  elMinimap.addEventListener('pointermove', (e) => {
-    if (!minimapDragging) return;
-    e.stopPropagation();
-    panFromMinimapEvent(e);
-  });
-  const endMinimapDrag = () => {
-    minimapDragging = false;
-  };
-  elMinimap.addEventListener('pointerup', endMinimapDrag);
-  elMinimap.addEventListener('pointercancel', endMinimapDrag);
-}
-
-const elZoomOut = document.getElementById('btn-zoom-out');
-const elCenter = document.getElementById('btn-center');
-const elZoomIn = document.getElementById('btn-zoom-in');
-if (elZoomOut) {
-  elZoomOut.addEventListener('click', () => {
-    camera.targetZoom = clamp(camera.targetZoom * 0.78, camera.minZoom, camera.maxZoom);
-  });
-}
-if (elCenter) {
-  elCenter.addEventListener('click', () => {
-    camera.resetView();
-  });
-}
-if (elZoomIn) {
-  elZoomIn.addEventListener('click', () => {
-    camera.targetZoom = clamp(camera.targetZoom * 1.28, camera.minZoom, camera.maxZoom);
-  });
-}
 
 // Canvas pointer / touch interaction
 function getCanvasCoords(e) {
