@@ -208,6 +208,9 @@ export class IsoRenderer {
     this._drawCraters(ctx, world.craters, camera, theme);
     this._drawFaults(ctx, weapons, camera, theme);
     this._drawIceZones(ctx, weapons, camera, theme);
+    if (weapons.experimental && weapons.experimental.drawGround) {
+      weapons.experimental.drawGround(ctx, camera, theme, this);
+    }
 
     // 4. Cast shadows (O(visible) spatial sectors!)
     this._drawGroundShadows(ctx, world.city, camera, theme, visMinX, visMaxX, visMinY, visMaxY);
@@ -393,6 +396,11 @@ export class IsoRenderer {
       }
     }
 
+    // 3D Depth-Sorted Experimental Weapons (Anvils, Trains, Pinballs, Drones, Pylons, Bombs, Dice, Vacuum Bricks, etc.)
+    if (weapons.experimental && weapons.experimental.collectDrawables) {
+      weapons.experimental.collectDrawables(pushDraw, camera);
+    }
+
     // Particles
     for (let i = 0; i < world.particles.length; i++) {
       const p = world.particles[i];
@@ -439,6 +447,9 @@ export class IsoRenderer {
           break;
         case 'boulder':
           this._drawBoulder(ctx, item.obj, camera, theme);
+          break;
+        case 'exp':
+          weapons.experimental.draw3DItem(ctx, item.obj, item.extra, camera, vd, theme, lineScale, this);
           break;
         case 'particle':
           this._drawParticle(ctx, item.obj, camera, theme);
