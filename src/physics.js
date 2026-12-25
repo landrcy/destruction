@@ -1960,42 +1960,72 @@ export class DestructionWorld {
           }
         }
 
-        // 2. Domino collision with OTHER standing buildings!
-        if (cb.exterior && wz > 0.48 && ch.age > 0.1) {
+        // 2. Domino collision with ANY standing building (including own lower stump after detach / Gravity Bomb drop!)
+        if (wz > 0.42 && ch.age > 0.1) {
           const hit = this.hitTestPoint(wx, wy, wz, true);
-          if (hit && typeof hit === 'object' && hit.alive && hit.buildingId !== ch.buildingId) {
+          if (hit && typeof hit === 'object' && hit.alive && (hit.buildingId !== ch.buildingId || ch.age > 0.38)) {
             ch.impacted = true;
-            hit.hp -= 155;
-            hit.scorch = clamp(hit.scorch + 0.18, 0, 1);
+            const impactSpd = Math.hypot(bvx, bvy, rawBvz);
+            const smashDmg = 185 + impactSpd * 24 + Math.min(240, ch.aliveCount * 4.5);
+            hit.hp -= smashDmg;
+            hit.scorch = clamp(hit.scorch + 0.24, 0, 1);
             const tb = this.city.buildings.get(hit.buildingId);
             if (tb) {
-              tb.swayVelX += ch.tipX * 0.9;
-              tb.swayVelY += ch.tipY * 0.9;
+              tb.swayVelX += (ch.tipX * 0.9 + bvx * 0.08);
+              tb.swayVelY += (ch.tipY * 0.9 + bvy * 0.08);
               tb.lastImpact = { x: wx, y: wy, z: wz };
               tb.dirty = true;
             }
             if (hit.hp <= 0) {
-              this.destroyBlock(hit, clamp(bvx * 0.32, -5.5, 5.5), clamp(bvy * 0.32, -5.5, 5.5), 0.7, false, true);
+              this.destroyBlock(
+                hit,
+                clamp(bvx * 0.38, -7.0, 7.0) + (Math.random() - 0.5) * 2.4,
+                clamp(bvy * 0.38, -7.0, 7.0) + (Math.random() - 0.5) * 2.4,
+                clamp(0.8 + impactSpd * 0.08, 0.8, 3.6),
+                impactSpd > 10,
+                true
+              );
+            }
+            // High-speed fall (e.g. Gravity Bomb slam) also crushes the block directly underneath the struck roof block!
+            if (impactSpd > 10.5 && hit.gz > 0) {
+              const under = this.blockGrid.get(packGridKey(hit.gx, hit.gy, hit.gz - 1));
+              if (under && under.alive && (under.buildingId !== ch.buildingId || ch.age > 0.38)) {
+                under.hp -= smashDmg * 0.55;
+                under.scorch = clamp(under.scorch + 0.16, 0, 1);
+                if (under.hp <= 0) {
+                  this.destroyBlock(under, clamp(bvx * 0.28, -5.5, 5.5), clamp(bvy * 0.28, -5.5, 5.5), 0.7, false, true);
+                }
+              }
             }
             cb.alive = false;
             ch.aliveCount--;
             if (ch.aliveSet) ch.aliveSet.delete(packGridKey(cb.gx, cb.gy, cb.gz));
-            ch.angVel *= 0.95;
-            this.spawnDebris({
-              x: wx, y: wy, z: wz,
-              w: cb.w * 0.82, d: cb.d * 0.82, h: cb.h * 0.8,
-              vx: clamp(bvx * 0.25, -5.2, 5.2) + (Math.random() - 0.5) * 1.9,
-              vy: clamp(bvy * 0.25, -5.2, 5.2) + (Math.random() - 0.5) * 1.9,
-              vz: 1.0 + Math.random() * 1.3,
-              rx: 0, ry: 0, rz: 0,
-              vrx: (Math.random() - 0.5) * 4.2, vry: (Math.random() - 0.5) * 4.2, vrz: (Math.random() - 0.5) * 3.5,
-              material: cb.material, scorch: cb.scorch, frozen: cb.frozen || 0, burn: 0, heavy: true, sourceBuilding: ch.buildingId,
-            });
-            this.spawnDust(
-              wx, wy, wz,
-              (Math.random() - 0.5) * 2.0, (Math.random() - 0.5) * 2.0, 0.85 + Math.random() * 0.9,
-              0.52 + Math.random() * 0.36, 1.3
-            );
+            ch.angVel *= 0.94;
+            if (ch.vz < -2.0) ch.vz *= 0.96;
+            if (cb.exterior || k % spawnStride === 0) {
+              this.spawnDebris({
+                x: wx, y: wy, z: wz,
+                w: cb.w * 0.84, d: cb.d * 0.84, h: cb.h * 0.82,
+                vx: clamp(bvx * 0.3, -6.5, 6.5) + (Math.random() - 0.5) * 2.4,
+                vy: clamp(bvy * 0.3, -6.5, 6.5) + (Math.random() - 0.5) * 2.4,
+                vz: clamp(1.0 + impactSpd * 0.09, 1.0, 3.8),
+                rx: 0, ry: 0, rz: 0,
+                vrx: (Math.random() - 0.5) * 4.5, vry: (Math.random() - 0.5) * 4.5, vrz: (Math.random() - 0.5) * 3.8,
+                material: cb.material, scorch: cb.scorch, frozen: cb.frozen || 0, burn: 0, heavy: true, sourceBuilding: ch.buildingId,
+              });
+            }
+            if (Math.random() < 0.45) {
+              this.spawnDust(
+                wx, wy, wz,
+                (Math.random() - 0.5) * 2.4, (Math.random() - 0.5) * 2.4, 0.9 + Math.random() * 1.1,
+                0.56 + Math.random() * 0.38, 1.35
+              );
+            }
+            if (impactSpd > 8.5 && Math.random() < 0.22) {
+              this.spawnSparks(wx, wy, wz, 3, 7.5);
+              if (this.audio) this.audio.playCollapse(clamp(impactSpd / 16, 0.4, 1.3));
+              if (camera) camera.addShake(clamp(impactSpd * 0.08, 0.5, 2.2));
+            }
           }
         }
       }
