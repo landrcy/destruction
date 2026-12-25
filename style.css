@@ -259,12 +259,57 @@ body {
   filter: brightness(1.08);
 }
 
+.dock-shell {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 100%;
+}
+
+.weapon-tabs {
+  display: inline-flex;
+  align-items: center;
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-bottom: none;
+  box-shadow: 0 -1px 0 var(--surface);
+}
+
+.weapon-tab {
+  appearance: none;
+  background: transparent;
+  color: var(--ink-muted);
+  border: none;
+  border-right: 1px solid var(--border-soft);
+  padding: 4px 16px;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.weapon-tab:last-child {
+  border-right: none;
+}
+
+.weapon-tab:hover {
+  color: var(--ink);
+}
+
+.weapon-tab.active {
+  background: var(--invert-bg);
+  color: var(--invert-fg);
+}
+
 .weapon-dock {
   pointer-events: auto;
   display: flex;
   align-items: stretch;
-  gap: 2px;
-  padding: 4px;
+  gap: 3px;
+  padding: 5px;
   background: var(--surface);
   border: 1.5px solid var(--border);
   box-shadow: var(--shadow);
@@ -283,8 +328,8 @@ body {
   background: transparent;
   color: var(--ink);
   border: 1px solid transparent;
-  padding: 5px 4px 4px;
-  min-width: 52px;
+  padding: 6px 8px 5px;
+  min-width: 74px;
   display: flex;
   flex-direction: column;
   align-items: center;

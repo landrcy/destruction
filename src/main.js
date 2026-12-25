@@ -3,7 +3,7 @@ import { IsoCamera, clamp } from './math.js';
 import { generateCity, CITY_PRESETS, WORLD_HALF } from './city.js';
 import { DestructionWorld } from './physics.js';
 import { SoundEngine } from './audio.js';
-import { WeaponSystem, WEAPONS } from './weapons.js';
+import { WeaponSystem, WEAPONS, WEAPON_CATEGORIES } from './weapons.js';
 import { IsoRenderer } from './renderer.js';
 
 const canvas = document.getElementById('sim-canvas');
@@ -15,6 +15,7 @@ let presetIndex = 0;
 let currentSeed = Math.floor(1000 + Math.random() * 9000);
 let includeTaipei101 = true;
 let panMode = false;
+let activeCategory = 'direct';
 let city = null;
 let world = null;
 let weapons = null;
@@ -51,12 +52,13 @@ const elRewindBtn = document.getElementById('btn-rewind');
 const elRewindBadge = document.getElementById('rewind-badge');
 const elThemeBtn = document.getElementById('btn-theme');
 const elAudioBtn = document.getElementById('btn-audio');
+const elTabs = document.getElementById('weapon-tabs');
 const elDock = document.getElementById('weapon-dock');
 const elMinimap = document.getElementById('minimap-canvas');
 const minimapCtx = elMinimap ? elMinimap.getContext('2d') : null;
 const elMinimapZone = document.getElementById('minimap-zone');
 
-// Crisp minimalist architectural line-art icons for all 19 weapons
+// Crisp minimalist architectural line-art icons for all 24 weapons
 const WEAPON_ICONS = {
   railgun: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h16"/><path d="M14 8l6 4-6 4"/><path d="M6 8v8M10 9v6"/></svg>`,
   rockets: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16l9-9 5-1-1 5-9 9-4-4z"/><path d="M9 11l4 4"/><path d="M3 21l3-3"/></svg>`,
@@ -64,6 +66,8 @@ const WEAPON_ICONS = {
   wrecking: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="14.5" cy="13.5" r="5.5"/><path d="M4 8l5.5 2.5M3 13l4.5 1M5 17.5l4-1"/></svg>`,
   shockwave: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6c3.5 3.2 3.5 8.8 0 12"/><path d="M11 4c4.5 4.2 4.5 11.8 0 16"/><path d="M16 3c5.2 4.8 5.2 13.2 0 18"/></svg>`,
   saw: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h20"/><path d="M6 9l2 3-2 3M12 9l2 3-2 3M18 9l2 3-2 3"/></svg>`,
+  boulder: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="13" cy="12" r="7.5"/><path d="M7.5 8.5c2.5 1.8 8.5 1.8 11 0M7.5 15.5c2.5-1.8 8.5-1.8 11 0"/><path d="M2 19h19"/></svg>`,
+  lasergrid: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/></svg>`,
   artillery: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/></svg>`,
   bunker: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6v8l-3 9-3-9V3z"/><path d="M9 7h6M9 11h6"/></svg>`,
   c4: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="7" width="16" height="11" rx="1.5"/><path d="M9 7V5a3 3 0 0 1 6 0v2"/><circle cx="12" cy="12.5" r="2" fill="currentColor"/></svg>`,
@@ -77,6 +81,9 @@ const WEAPON_ICONS = {
   fault: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4.5-6.5L7 11l5.5-5L11 3.5 20 4"/><path d="M4 13l3 1M17 11l3 1.5"/></svg>`,
   ice: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M3.3 7l17.4 10M20.7 7L3.3 17"/><path d="M9.5 4.5L12 7l2.5-2.5M9.5 19.5L12 17l2.5 2.5"/></svg>`,
   gravbomb: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="18.5" rx="8" ry="2.6"/><path d="M12 15V4M8.5 7.5L12 4l3.5 3.5"/><path d="M6 12.5L12 15.5l6-3"/></svg>`,
+  tornado: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16M6 9h13M8 13h9M10 17h5M11.5 20.5h2"/></svg>`,
+  lightning: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4.5 13h6.5l-1 9L19.5 11H13l0-9z"/></svg>`,
+  implosion: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3" fill="currentColor"/><path d="M3 3l5 5M21 3l-5 5M3 21l5-5M21 21l-5-5"/><path d="M8 5v3H5M16 5v3h3M8 19v-3H5M16 19v-3h3"/></svg>`,
 };
 
 function setPanMode(next) {
@@ -126,9 +133,19 @@ function loadCity(seed, presetIdx) {
   updateHUD(true);
 }
 
-function buildWeaponDock() {
+function renderDockForCategory(catId) {
+  activeCategory = catId;
+  if (elTabs) {
+    for (const tab of elTabs.querySelectorAll('.weapon-tab')) {
+      const active = tab.dataset.category === catId;
+      tab.classList.toggle('active', active);
+      tab.setAttribute('aria-selected', active ? 'true' : 'false');
+    }
+  }
   elDock.innerHTML = '';
-  for (const w of WEAPONS) {
+  const list = WEAPONS.filter((w) => w.category === catId);
+  const currentId = weapons ? weapons.activeId : 'railgun';
+  for (const w of list) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'weapon-btn';
@@ -139,12 +156,35 @@ function buildWeaponDock() {
       <span class="weapon-icon">${WEAPON_ICONS[w.id]}</span>
       <span class="weapon-label">${w.name}</span>
     `;
+    const active = w.id === currentId;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     btn.addEventListener('click', () => {
       audio.unlock();
       selectWeapon(w.id);
     });
     elDock.appendChild(btn);
   }
+}
+
+function buildWeaponDock() {
+  if (elTabs) {
+    elTabs.innerHTML = '';
+    for (const cat of WEAPON_CATEGORIES) {
+      const tab = document.createElement('button');
+      tab.type = 'button';
+      tab.role = 'tab';
+      tab.className = 'weapon-tab';
+      tab.dataset.category = cat.id;
+      tab.textContent = cat.label;
+      tab.addEventListener('click', () => {
+        audio.unlock();
+        renderDockForCategory(cat.id);
+      });
+      elTabs.appendChild(tab);
+    }
+  }
+  renderDockForCategory('direct');
   selectWeapon('railgun');
 }
 
@@ -152,6 +192,9 @@ function selectWeapon(id) {
   if (panMode) setPanMode(false);
   weapons.setWeapon(id);
   const w = weapons.getActiveWeapon();
+  if (w.category && w.category !== activeCategory) {
+    renderDockForCategory(w.category);
+  }
   elHint.textContent = w.hint;
   for (const btn of elDock.querySelectorAll('.weapon-btn')) {
     const active = btn.dataset.weapon === id;
@@ -189,9 +232,9 @@ function getZoneLabel(wx, wy) {
     }
   }
   const dist = Math.hypot(wx, wy);
-  if (dist < 36) return 'DOWNTOWN';
-  if (dist < 74) return 'TOWN';
-  if (dist < 126) return 'SUBURBS';
+  if (dist < 56) return 'DOWNTOWN';
+  if (dist < 92) return 'TOWN';
+  if (dist < 136) return 'SUBURBS';
   return 'COUNTRYSIDE';
 }
 
@@ -221,24 +264,24 @@ function rebuildMinimapCache() {
   ctx.fillStyle = dark ? '#14171f' : '#f3f2ec';
   ctx.fillRect(0, 0, W, H);
 
-  // Concentric landscape zones: Countryside meadow -> Suburbs -> Town -> Downtown core
+  // Concentric landscape zones: Countryside meadow -> Suburbs -> Town -> EXPANDED Downtown core
   ctx.fillStyle = dark ? '#16251c' : '#ddeada';
   ctx.fillRect(pad, pad, inner, inner);
 
   ctx.fillStyle = dark ? '#18241d' : '#e8f0e6';
   ctx.beginPath();
-  ctx.arc(W * 0.5, H * 0.5, 126 * scale, 0, Math.PI * 2);
+  ctx.arc(W * 0.5, H * 0.5, 136 * scale, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.fillStyle = dark ? '#1b1f29' : '#f4f3ed';
   ctx.beginPath();
-  ctx.arc(W * 0.5, H * 0.5, 74 * scale, 0, Math.PI * 2);
+  ctx.arc(W * 0.5, H * 0.5, 92 * scale, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.strokeStyle = dark ? 'rgba(229,231,235,0.14)' : 'rgba(22,23,26,0.14)';
+  ctx.strokeStyle = dark ? 'rgba(229,231,235,0.16)' : 'rgba(22,23,26,0.16)';
   ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.arc(W * 0.5, H * 0.5, 36 * scale, 0, Math.PI * 2);
+  ctx.arc(W * 0.5, H * 0.5, 56 * scale, 0, Math.PI * 2);
   ctx.stroke();
 
   // Parks & lawns

@@ -3,8 +3,9 @@ import { clamp } from './math.js';
 import { WORLD_HALF, SECTOR_SIZE, forEachSectorBuilding, materializeBuildingBlocks } from './city.js';
 
 const GRAVITY = 25.0;
-const MAX_ACTIVE_DEBRIS = 175;
-const MAX_SETTLED_RUBBLE = 230;
+const MAX_ACTIVE_DEBRIS = 195;
+const MAX_SETTLED_RUBBLE = 340;
+const MAX_PILE_Z = 6.5;
 const MAX_PARTICLES = 240;
 const MAX_CRATERS = 65;
 const MAX_FALLING_CHUNKS = 18;
@@ -12,7 +13,7 @@ const MAX_FALLING_CHUNKS = 18;
 const HISTORY_STEP = 0.1; // 10 Hz flat typed-array keyframes -> zero GC pauses!
 const MAX_HISTORY_FRAMES = 160; // 16 seconds of smooth rewind tape
 
-const MAT_LIST = ['concrete', 'glass', 'steel', 'plaster', 'bridge', 'foliage', 'accent', 'jade'];
+const MAT_LIST = ['concrete', 'glass', 'steel', 'plaster', 'bridge', 'foliage', 'accent', 'jade', 'fuel', 'power'];
 const PARTICLE_KINDS = ['smoke', 'dust', 'fire', 'shard', 'spark', 'ice'];
 
 // Zero-allocation packed integer spatial key: gx,gy in [-256..255], gz in [0..63]
@@ -54,6 +55,8 @@ export class DestructionWorld {
     this.particles = [];
     this.shockwaves = [];
     this.craters = [];
+    this.volatileQueue = [];
+    this.electricArcs = [];
 
     this.flash = 0;
     this.flashInvert = 0;
@@ -545,6 +548,8 @@ export class DestructionWorld {
         bt.vx = 0; bt.vy = 0; bt.vz = 0;
       }
     }
+    this.volatileQueue.length = 0;
+    this.electricArcs.length = 0;
   }
 
   stepRewind(dt) {
@@ -683,6 +688,41 @@ export class DestructionWorld {
       }
     }
 
+    // Wake settled 3D rubble piles inside the blast radius back into active tumbling cubes!
+    for (let i = this.rubble.length - 1; i >= 0; i--) {
+      const r = this.rubble[i];
+      const dx = r.x - ex;
+      const dy = r.y - ey;
+      const dist = Math.hypot(dx, dy);
+      if (dist < radius * 1.4 && r.scale > 0.45) {
+        const f = clamp(1 - dist / (radius * 1.4), 0.15, 1);
+        const inv = dist > 0.05 ? 1 / dist : 1;
+        this.spawnDebris({
+          x: r.x,
+          y: r.y,
+          z: r.z + r.h * 0.5,
+          w: r.w,
+          d: r.d,
+          h: r.h,
+          vx: dx * inv * (3.5 + f * 7.5) + (Math.random() - 0.5) * 2.0,
+          vy: dy * inv * (3.5 + f * 7.5) + (Math.random() - 0.5) * 2.0,
+          vz: 2.2 + f * 6.8,
+          rx: (Math.random() - 0.5) * 0.5,
+          ry: (Math.random() - 0.5) * 0.5,
+          rz: r.yaw || 0,
+          vrx: (Math.random() - 0.5) * 5.2,
+          vry: (Math.random() - 0.5) * 5.2,
+          vrz: (Math.random() - 0.5) * 4.0,
+          material: r.material,
+          scorch: r.scorch,
+          burn: 0,
+          heavy: false,
+          sourceBuilding: -1,
+        });
+        this.rubble.splice(i, 1);
+      }
+    }
+
     for (let i = 0; i < this.city.cars.length; i++) {
       const car = this.city.cars[i];
       if (!car.alive) continue;
@@ -743,6 +783,21 @@ export class DestructionWorld {
     const bx = b.x + (b.sagX || 0);
     const by = b.y + (b.sagY || 0);
     const bz = Math.max(0.15, b.z + (b.sagZ || 0));
+
+    // Queue explosive Fuel Depot or Power Substation chain reactions when volatile blocks rupture!
+    if (b.volatile) {
+      const bldg = this.city.buildings.get(b.buildingId);
+      if (bldg && !bldg._volatileTriggered) {
+        bldg._volatileTriggered = true;
+        this.volatileQueue.push({
+          kind: b.volatile,
+          x: bldg.bounds ? bldg.bounds.cx : bx,
+          y: bldg.bounds ? bldg.bounds.cy : by,
+          z: Math.max(0.6, bz + 0.4),
+          delay: 0.13 + Math.random() * 0.11,
+        });
+      }
+    }
 
     const isGlass = b.material === 'glass';
     const isFrozen = (b.frozen || 0) > 0.15;
@@ -831,7 +886,7 @@ export class DestructionWorld {
   spawnDebris(d) {
     if (this.debris.length >= MAX_ACTIVE_DEBRIS) {
       const old = this.debris.shift();
-      if (old && old.z < 2.2) this._pushRubble(old, Math.max(0, old.z - old.h * 0.35));
+      if (old && old.z < MAX_PILE_Z + 0.8) this._pushRubble(old, Math.max(0, old.z - old.h * 0.35));
     }
     // Tighter collision radius so adjacent 1-unit grid blocks never falsely overlap on spawn!
     const rad = Math.min(d.w, d.d, d.h) * 0.38;
@@ -842,28 +897,80 @@ export class DestructionWorld {
     this.debris.push({ ...d, vx, vy, vz, rad, mass, age: 0, bounces: 0 });
   }
 
+  // True 3D non-overlapping cube mound stacking (up to ~6-7 cubes high, ~20s lifetime before shrink/fade!)
   _pushRubble(d, settleZ = 0) {
     if (this.rubble.length >= MAX_SETTLED_RUBBLE) {
       this.rubble.shift();
     }
-    const w = d.w * 0.9;
-    const dep = d.d * 0.9;
+    const w = clamp(d.w * 0.94, 0.42, 0.96);
+    const dep = clamp(d.d * 0.94, 0.42, 0.96);
+    const h = clamp(d.h * 0.92, 0.52, 0.92);
+    const rad = Math.max(w, dep) * 0.46;
+
+    let rx = d.x;
+    let ry = d.y;
+    let rz = clamp(settleZ, 0, MAX_PILE_Z);
+
+    // Resolve 3D cube-on-cube overlaps via spatial hash so collapsed buildings form tall heaped 3D piles, never flat pancakes!
+    const invCell = 1 / 1.3;
+    for (let pass = 0; pass < 3; pass++) {
+      const cx = Math.floor(rx * invCell);
+      const cy = Math.floor(ry * invCell);
+      let adjusted = false;
+
+      for (let ox = -1; ox <= 1; ox++) {
+        for (let oy = -1; oy <= 1; oy++) {
+          const bucket = this._rubbleGrid.get(packCell2D(cx + ox, cy + oy));
+          if (!bucket) continue;
+          for (let bi = 0; bi < bucket.length; bi++) {
+            const other = this.rubble[bucket[bi]];
+            if (!other || other.scale < 0.4) continue;
+            const dx = rx - other.x;
+            const dy = ry - other.y;
+            const minXY = (rad + other.rad * other.scale) * 0.88;
+            const xySq = dx * dx + dy * dy;
+            if (xySq >= minXY * minXY) continue;
+
+            const oTop = other.z + other.h * other.scale;
+            if (rz + h * 0.82 > other.z && rz < oTop - 0.05) {
+              const xyDist = Math.sqrt(xySq);
+              // Stack cleanly on top if reasonably centered & below max mound height; otherwise slide laterally!
+              if (xyDist < minXY * 0.58 && oTop <= MAX_PILE_Z) {
+                rz = oTop;
+                adjusted = true;
+              } else {
+                const nx = xyDist > 0.01 ? dx / xyDist : Math.cos((rx * 13.7 + ry * 7.3) * 1.1);
+                const ny = xyDist > 0.01 ? dy / xyDist : Math.sin((rx * 13.7 + ry * 7.3) * 1.1);
+                const push = minXY - xyDist + 0.04;
+                rx += nx * push;
+                ry += ny * push;
+                adjusted = true;
+              }
+            }
+          }
+        }
+      }
+      if (!adjusted) break;
+    }
+
+    const idx = this.rubble.length;
     this.rubble.push({
-      x: d.x,
-      y: d.y,
-      z: clamp(settleZ, 0, 2.2),
+      x: rx,
+      y: ry,
+      z: clamp(rz, 0, MAX_PILE_Z),
       w,
       d: dep,
-      h: Math.min(d.h * 0.56, 0.42),
-      rad: Math.max(w, dep) * 0.44,
-      yaw: d.rz,
+      h,
+      rad,
+      yaw: d.rz || 0,
       material: d.material,
-      scorch: clamp(d.scorch + 0.16, 0, 1),
+      scorch: clamp(d.scorch + 0.14, 0, 1),
       age: 0,
-      lifetime: 9.5 + Math.random() * 4.5,
+      lifetime: 19.0 + Math.random() * 5.0,
       scale: 1.0,
       alpha: 1.0,
     });
+    this._insertSpatial2D(this._rubbleGrid, Math.floor(rx * invCell), Math.floor(ry * invCell), idx);
   }
 
   spawnParticle(p) {
@@ -1836,7 +1943,7 @@ export class DestructionWorld {
 
     for (let i = debris.length - 1; i >= 0; i--) {
       const d = debris[i];
-      if (d.z > 2.8) continue;
+      if (d.z > MAX_PILE_Z + 2.0) continue;
       const cx = Math.floor(d.x * invCell);
       const cy = Math.floor(d.y * invCell);
       let settled = false;
@@ -1848,6 +1955,7 @@ export class DestructionWorld {
 
           for (let bi = 0; bi < bucket.length; bi++) {
             const r = rubble[bucket[bi]];
+            if (!r) continue;
             const dx = d.x - r.x;
             const dy = d.y - r.y;
             const rSum = d.rad + r.rad * r.scale;
@@ -1855,25 +1963,38 @@ export class DestructionWorld {
             if (xySq >= rSum * rSum) continue;
 
             const rTop = r.z + r.h * r.scale;
-            const dBot = d.z - d.h * 0.38;
-            if (dBot > rTop || d.z + d.h * 0.35 < r.z) continue;
+            const dBot = d.z - d.h * 0.44;
+            if (dBot > rTop || d.z + d.h * 0.44 < r.z) continue;
 
-            // Top impact onto rubble pile
-            if (d.vz <= 0 && d.z >= rTop - 0.15) {
+            // Top impact onto 3D cube mound!
+            if (d.vz <= 0 && d.z >= rTop - 0.2) {
               const impactVel = Math.abs(d.vz);
               const xyDist = Math.sqrt(xySq) || 0.01;
-              if (impactVel > 3.0 && d.bounces < 2) {
-                d.z = rTop + d.h * 0.38;
-                d.vz = impactVel * 0.28;
-                // Deflect slightly off-center so piles scatter naturally
-                d.vx = d.vx * 0.58 + (dx / xyDist) * 1.4;
-                d.vy = d.vy * 0.58 + (dy / xyDist) * 1.4;
+              const offFrac = xyDist / Math.max(0.1, rSum);
+
+              // Landed perched on a steep corner -> tumble/roll down the side of the 3D pile!
+              if (offFrac > 0.64 && rTop > 0.4) {
+                d.z = rTop + d.h * 0.44;
+                d.vz = Math.max(0.85, impactVel * 0.24);
+                d.vx = d.vx * 0.55 + (dx / xyDist) * (2.1 + Math.random() * 0.7);
+                d.vy = d.vy * 0.55 + (dy / xyDist) * (2.1 + Math.random() * 0.7);
+                d.vrx += (Math.random() - 0.5) * 3.2;
+                d.vry += (Math.random() - 0.5) * 3.2;
+              } else if (impactVel > 3.1 && d.bounces < 2) {
+                d.z = rTop + d.h * 0.44;
+                d.vz = impactVel * 0.26;
+                // Deflect slightly off-center so piles form natural 3D pyramids
+                d.vx = d.vx * 0.56 + (dx / xyDist) * 1.35;
+                d.vy = d.vy * 0.56 + (dy / xyDist) * 1.35;
                 d.vrx *= 0.6;
                 d.vry *= 0.6;
                 d.bounces++;
+                if (this.audio && impactVel > 4.0 && Math.random() < 0.35) {
+                  this.audio.playClack(clamp(impactVel / 12, 0.2, 0.9));
+                }
                 if (r.z < 0.05) {
-                  r.x -= (dx / xyDist) * 0.07;
-                  r.y -= (dy / xyDist) * 0.07;
+                  r.x -= (dx / xyDist) * 0.06;
+                  r.y -= (dy / xyDist) * 0.06;
                 }
                 if (Math.random() < 0.45) {
                   this.spawnDust(
@@ -1886,7 +2007,7 @@ export class DestructionWorld {
                   );
                 }
               } else {
-                this._pushRubble(d, Math.min(2.2, rTop * 0.92));
+                this._pushRubble(d, Math.min(MAX_PILE_Z, rTop));
                 debris.splice(i, 1);
                 settled = true;
                 break;
@@ -2121,13 +2242,84 @@ export class DestructionWorld {
       this._resolveBrokenPartCollisions();
     }
 
-    // 3. Shrink & fade settled broken rubble tiles
+    // 2c. Process explosive Fuel Depot & Power Substation chain reactions!
+    for (let i = this.volatileQueue.length - 1; i >= 0; i--) {
+      const v = this.volatileQueue[i];
+      v.delay -= dt;
+      if (v.delay <= 0) {
+        this.volatileQueue.splice(i, 1);
+        if (v.kind === 'fuel') {
+          this.explode(v.x, v.y, v.z, 5.4, 480, {
+            ignite: true,
+            ejectSpeed: 12.5,
+            shockScale: 1.85,
+            shockWidth: 2.8,
+          });
+          this.pushEvent('FUEL DEPOT CHAIN!', true);
+          if (camera) camera.addShake(5.5);
+        } else if (v.kind === 'power') {
+          this.shockwaves.push({
+            x: v.x, y: v.y, z: 0.35,
+            r: 0.3, maxR: 12.0, speed: 32, alpha: 0.92, color: 'cyan', width: 2.6,
+          });
+          this.spawnSparks(v.x, v.y, v.z + 0.5, 14, 11.0);
+          // Arc high-voltage lightning bolts to up to 4 neighboring buildings within 15 units!
+          const targets = [];
+          forEachSectorBuilding(this.city, v.x - 16, v.x + 16, v.y - 16, v.y + 16, (tb) => {
+            if (tb.blueprint && tb.blueprint.kind === 'tree') return;
+            const d = Math.hypot(tb.bounds.cx - v.x, tb.bounds.cy - v.y);
+            if (d > 1.8 && d <= 15.5) targets.push({ bldg: tb, d });
+          });
+          targets.sort((a, b) => a.d - b.d);
+          const count = Math.min(4, targets.length);
+          for (let ti = 0; ti < count; ti++) {
+            const tb = targets[ti].bldg;
+            const tz = Math.max(1.2, tb.bounds.maxZ * 0.55);
+            this.electricArcs.push({
+              x0: v.x, y0: v.y, z0: v.z + 0.8,
+              x1: tb.bounds.cx, y1: tb.bounds.cy, z1: tz,
+              age: 0, duration: 0.38, color: 'cyan',
+            });
+            this.explode(tb.bounds.cx, tb.bounds.cy, tz, 2.8, 250, {
+              fireball: false, color: 'cyan', ejectSpeed: 7.5, noCrater: true, silent: true,
+            });
+          }
+          this.pushEvent('SUBSTATION ARC!', false);
+          if (camera) camera.addShake(3.6);
+          if (this.audio) this.audio.playRailgun();
+        }
+      }
+    }
+
+    for (let i = this.electricArcs.length - 1; i >= 0; i--) {
+      const arc = this.electricArcs[i];
+      arc.age += dt;
+      if (arc.age >= arc.duration) this.electricArcs.splice(i, 1);
+    }
+
+    // 3. Shrink & fade settled 3D rubble cubes (and wake upper stacked cubes if their base fades away!)
     for (let i = this.rubble.length - 1; i >= 0; i--) {
       const r = this.rubble[i];
       r.age += dt;
       const fadeDur = 2.8;
       if (r.age >= r.lifetime) {
+        const goneX = r.x, goneY = r.y, goneZ = r.z, goneR = r.rad * 1.35;
         this.rubble.splice(i, 1);
+        for (let j = this.rubble.length - 1; j >= 0; j--) {
+          const upper = this.rubble[j];
+          if (upper.z > goneZ + 0.25 && Math.hypot(upper.x - goneX, upper.y - goneY) < goneR + upper.rad) {
+            this.spawnDebris({
+              x: upper.x, y: upper.y, z: upper.z + upper.h * 0.45,
+              w: upper.w, d: upper.d, h: upper.h,
+              vx: (Math.random() - 0.5) * 0.8, vy: (Math.random() - 0.5) * 0.8, vz: -0.4,
+              rx: 0, ry: 0, rz: upper.yaw || 0,
+              vrx: (Math.random() - 0.5) * 2.2, vry: (Math.random() - 0.5) * 2.2, vrz: 0,
+              material: upper.material, scorch: upper.scorch, burn: 0, heavy: false, sourceBuilding: -1,
+            });
+            this.rubble.splice(j, 1);
+            if (j < i) i--;
+          }
+        }
       } else if (r.age > r.lifetime - fadeDur) {
         const u = clamp((r.age - (r.lifetime - fadeDur)) / fadeDur, 0, 1);
         r.scale = Math.max(0.02, 1 - u * u);

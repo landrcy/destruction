@@ -106,6 +106,24 @@ export const MATERIALS = {
     light: { top: '#eef6f4', left: '#d4e6e2', right: '#bdd6d0' },
     dark: { top: '#253b3a', left: '#1a2c2b', right: '#122020' },
   },
+  fuel: {
+    name: 'fuel',
+    hp: 85,
+    mass: 0.9,
+    loadCap: 6.5,
+    value: 520000,
+    light: { top: '#fca5a5', left: '#ef4444', right: '#dc2626' },
+    dark: { top: '#f87171', left: '#dc2626', right: '#991b1b' },
+  },
+  power: {
+    name: 'power',
+    hp: 105,
+    mass: 1.1,
+    loadCap: 8.0,
+    value: 600000,
+    light: { top: '#e0f2fe', left: '#7dd3fc', right: '#38bdf8' },
+    dark: { top: '#7dd3fc', left: '#0284c7', right: '#0369a1' },
+  },
 };
 
 export const CITY_PRESETS = [
@@ -123,7 +141,7 @@ export function makeBlock(opts) {
   // Reinforced lower-floor structural base so normal weapons cannot one-shot full buildings!
   let baseScale = 1.0;
   let capScale = 1.0;
-  if (opts.material !== 'foliage') {
+  if (opts.material !== 'foliage' && !opts.volatile) {
     if (opts.gz === 0) {
       baseScale = 1.65;
       capScale = 1.4;
@@ -150,6 +168,7 @@ export function makeBlock(opts) {
     h: opts.h ?? 0.94,
     material: opts.material,
     style: opts.style || 'windows',
+    volatile: opts.volatile || null,
     hp: maxHp,
     maxHp,
     mass: mat.mass * (opts.w ?? 1) * (opts.d ?? 1) * (opts.h ?? 1),
@@ -586,6 +605,266 @@ export function materializeBuildingBlocks(bldg) {
         style: 'tree',
       })
     );
+  } else if (bp.kind === 'stadium') {
+    const { x0, y0, w, d } = bp;
+    const cx = x0 + (w - 1) * 0.5;
+    const cy = y0 + (d - 1) * 0.5;
+    for (let ix = 0; ix < w; ix++) {
+      for (let iy = 0; iy < d; iy++) {
+        const edgeDist = Math.min(ix, iy, w - 1 - ix, d - 1 - iy);
+        // Hollow stepped stadium bowl (open pitch in the middle!)
+        if (edgeDist >= 2) continue;
+        // Cut outer corner blocks slightly for crisp chamfered arena silhouette
+        if ((ix === 0 || ix === w - 1) && (iy === 0 || iy === d - 1)) continue;
+        const maxZ = edgeDist === 0 ? 4 : 2;
+        for (let z = 0; z < maxZ; z++) {
+          const isRoofRim = z === maxZ - 1 && edgeDist === 0;
+          out.push(
+            makeBlock({
+              buildingId: bId,
+              gx: x0 + ix,
+              gy: y0 + iy,
+              gz: z,
+              x: x0 + ix,
+              y: y0 + iy,
+              z: z * 0.94,
+              w: 0.98,
+              d: 0.98,
+              h: 0.94,
+              material: isRoofRim ? 'steel' : z === 0 ? 'concrete' : 'plaster',
+              style: isRoofRim ? 'solid' : 'windows',
+              rooftop: z === maxZ - 1,
+              hpScale: 1.05,
+            })
+          );
+        }
+      }
+    }
+    // 4 crisp corner stadium floodlight masts!
+    for (const [fx, fy] of [
+      [x0 + 1, y0],
+      [x0 + w - 2, y0],
+      [x0 + 1, y0 + d - 1],
+      [x0 + w - 2, y0 + d - 1],
+    ]) {
+      for (let z = 4; z < 6; z++) {
+        out.push(
+          makeBlock({
+            buildingId: bId,
+            gx: fx,
+            gy: fy,
+            gz: z,
+            x: fx,
+            y: fy,
+            z: z * 0.94,
+            w: 0.36,
+            d: 0.36,
+            h: 0.94,
+            material: 'steel',
+            style: 'spire',
+            rooftop: z === 5,
+          })
+        );
+      }
+    }
+  } else if (bp.kind === 'suspension') {
+    const { riverAxis, riverPos, roadPos, spanHalf } = bp;
+    const pylonOff = Math.max(2, spanHalf - 1);
+    const pylonH = 9;
+    // Twin towering steel suspension bridge pylons + crossbeams
+    for (const pSide of [-pylonOff, pylonOff]) {
+      for (const lateral of [-1, 1]) {
+        for (let z = 0; z < pylonH; z++) {
+          const px = riverAxis === 'x' ? riverPos + pSide : roadPos + lateral;
+          const py = riverAxis === 'x' ? roadPos + lateral : riverPos + pSide;
+          out.push(
+            makeBlock({
+              buildingId: bId,
+              gx: px,
+              gy: py,
+              gz: z,
+              x: px,
+              y: py,
+              z: z * 0.94,
+              w: 0.72,
+              d: 0.72,
+              h: 0.94,
+              material: 'steel',
+              style: 'solid',
+              hpScale: 1.25,
+              rooftop: z === pylonH - 1,
+            })
+          );
+        }
+      }
+      // Upper portal crossbeam tying the two pylon legs
+      const cx = riverAxis === 'x' ? riverPos + pSide : roadPos;
+      const cy = riverAxis === 'x' ? roadPos : riverPos + pSide;
+      out.push(
+        makeBlock({
+          buildingId: bId,
+          gx: cx,
+          gy: cy,
+          gz: pylonH - 2,
+          x: cx,
+          y: cy,
+          z: (pylonH - 2) * 0.94,
+          w: 0.92,
+          d: 0.92,
+          h: 0.84,
+          material: 'steel',
+          style: 'solid',
+          floating: true,
+        })
+      );
+    }
+    // Elevated road deck spanning across the river
+    for (let i = -spanHalf; i <= spanHalf; i++) {
+      for (const offset of [-0.5, 0.5]) {
+        const bx = riverAxis === 'x' ? riverPos + i : roadPos + offset;
+        const by = riverAxis === 'x' ? roadPos + offset : riverPos + i;
+        out.push(
+          makeBlock({
+            buildingId: bId,
+            gx: Math.round(bx),
+            gy: Math.round(by),
+            gz: 1,
+            x: bx,
+            y: by,
+            z: 0.94,
+            w: 1.0,
+            d: 1.0,
+            h: 0.38,
+            material: 'bridge',
+            style: 'deck',
+            floating: Math.abs(i) !== pylonOff && Math.abs(i) !== spanHalf,
+            isBridgeDeck: true,
+          })
+        );
+      }
+    }
+  } else if (bp.kind === 'fuel') {
+    const { x0, y0, tanks } = bp;
+    for (let t = 0; t < tanks; t++) {
+      const tx = x0 + t * 2;
+      const ty = y0;
+      out.push(
+        makeBlock({
+          buildingId: bId,
+          gx: tx,
+          gy: ty,
+          gz: 0,
+          x: tx,
+          y: ty,
+          z: 0,
+          w: 0.92,
+          d: 0.92,
+          h: 0.94,
+          material: 'concrete',
+          style: 'solid',
+          volatile: 'fuel',
+        }),
+        makeBlock({
+          buildingId: bId,
+          gx: tx,
+          gy: ty,
+          gz: 1,
+          x: tx,
+          y: ty,
+          z: 0.94,
+          w: 0.86,
+          d: 0.86,
+          h: 0.88,
+          material: 'fuel',
+          style: 'solid',
+          rooftop: true,
+          volatile: 'fuel',
+        })
+      );
+    }
+  } else if (bp.kind === 'substation') {
+    const { x0, y0 } = bp;
+    for (let ix = 0; ix < 2; ix++) {
+      for (let iy = 0; iy < 2; iy++) {
+        out.push(
+          makeBlock({
+            buildingId: bId,
+            gx: x0 + ix,
+            gy: y0 + iy,
+            gz: 0,
+            x: x0 + ix,
+            y: y0 + iy,
+            z: 0,
+            w: 0.92,
+            d: 0.92,
+            h: 0.94,
+            material: 'steel',
+            style: 'solid',
+            volatile: 'power',
+          }),
+          makeBlock({
+            buildingId: bId,
+            gx: x0 + ix,
+            gy: y0 + iy,
+            gz: 1,
+            x: x0 + ix,
+            y: y0 + iy,
+            z: 0.94,
+            w: 0.56,
+            d: 0.56,
+            h: 0.9,
+            material: 'power',
+            style: 'solid',
+            rooftop: true,
+            volatile: 'power',
+          })
+        );
+      }
+    }
+  } else if (bp.kind === 'watertower') {
+    const { x0, y0 } = bp;
+    // Steel support stilts + elevated 2x2 tank!
+    for (let z = 0; z < 4; z++) {
+      out.push(
+        makeBlock({
+          buildingId: bId,
+          gx: x0,
+          gy: y0,
+          gz: z,
+          x: x0,
+          y: y0,
+          z: z * 0.94,
+          w: 0.48,
+          d: 0.48,
+          h: 0.94,
+          material: 'steel',
+          style: 'solid',
+        })
+      );
+    }
+    for (let ix = 0; ix < 2; ix++) {
+      for (let iy = 0; iy < 2; iy++) {
+        for (let z = 4; z < 6; z++) {
+          out.push(
+            makeBlock({
+              buildingId: bId,
+              gx: x0 + ix,
+              gy: y0 + iy,
+              gz: z,
+              x: x0 + ix - 0.5,
+              y: y0 + iy - 0.5,
+              z: z * 0.94,
+              w: 0.92,
+              d: 0.92,
+              h: 0.94,
+              material: z === 5 ? 'steel' : 'concrete',
+              style: 'solid',
+              rooftop: z === 5,
+            })
+          );
+        }
+      }
+    }
   }
 
   return out;
@@ -733,6 +1012,8 @@ export function generateCity(seed, presetId = 'metropolis', opts = {}) {
       initialCount: estCount,
       estimatedValue: estVal,
       isMegaTower: !!(extra && extra.isMegaTower),
+      isSuspension: !!(extra && extra.isSuspension),
+      volatile: (extra && extra.volatile) || null,
       zone: (extra && extra.zone) || 'downtown',
       swayX: 0,
       swayY: 0,
@@ -968,7 +1249,100 @@ export function generateCity(seed, presetId = 'metropolis', opts = {}) {
     );
   }
 
-  // Multi-pier bridges across EVERY river crossing!
+  // Architectural Sports Stadium landmark (stepped hollow arena ring + 4 corner floodlights)
+  function addStadium(minX, minY, pw, pd) {
+    const sw = Math.min(8, pw);
+    const sd = Math.min(8, pd);
+    const x0 = minX + Math.floor((pw - sw) * 0.5);
+    const y0 = minY + Math.floor((pd - sd) * 0.5);
+    parks.push({ minX: x0 + 0.6, maxX: x0 + sw - 1.6, minY: y0 + 0.6, maxY: y0 + sd - 1.6 });
+
+    const tiers = [
+      // 4 outer stepped stadium walls enclosing the recessed pitch
+      { x0: x0 - 0.5, x1: x0 + sw - 0.5, y0: y0 - 0.5, y1: y0 + 1.5, z0: 0, z1: 3.76, floors: 4, material: 'concrete', style: 'windows' },
+      { x0: x0 - 0.5, x1: x0 + sw - 0.5, y0: y0 + sd - 2.5, y1: y0 + sd - 0.5, z0: 0, z1: 3.76, floors: 4, material: 'concrete', style: 'windows' },
+      { x0: x0 - 0.5, x1: x0 + 1.5, y0: y0 + 1.5, y1: y0 + sd - 2.5, z0: 0, z1: 3.76, floors: 4, material: 'plaster', style: 'windows' },
+      { x0: x0 + sw - 2.5, x1: x0 + sw - 0.5, y0: y0 + 1.5, y1: y0 + sd - 2.5, z0: 0, z1: 3.76, floors: 4, material: 'plaster', style: 'windows' },
+      // Steel roof collar
+      { x0: x0 - 0.4, x1: x0 + sw - 0.6, y0: y0 - 0.4, y1: y0 + 0.6, z0: 3.76, z1: 4.18, floors: 1, material: 'steel', style: 'solid' },
+      { x0: x0 - 0.4, x1: x0 + sw - 0.6, y0: y0 + sd - 1.6, y1: y0 + sd - 0.6, z0: 3.76, z1: 4.18, floors: 1, material: 'steel', style: 'solid' },
+    ];
+    for (const [fx, fy] of [
+      [x0 + 1, y0],
+      [x0 + sw - 2, y0],
+      [x0 + 1, y0 + sd - 1],
+      [x0 + sw - 2, y0 + sd - 1],
+    ]) {
+      tiers.push({ x0: fx - 0.2, x1: fx + 0.2, y0: fy - 0.2, y1: fy + 0.2, z0: 3.76, z1: 5.64, floors: 2, material: 'steel', style: 'spire' });
+    }
+    const estCount = (sw * 2 + sd * 2 - 4) * 5;
+    registerProxyBuilding(
+      'Grand Stadium',
+      { kind: 'stadium', x0, y0, w: sw, d: sd },
+      tiers,
+      estCount,
+      estCount * MATERIALS.concrete.value,
+      { zone: 'downtown' }
+    );
+  }
+
+  // Explosive Chain-Reaction Fuel Depot / Gas Station (crisp vermilion-capped tanks!)
+  function addFuelDepot(x0, y0, tanks = 2, zone = 'downtown') {
+    const tiers = [];
+    for (let t = 0; t < tanks; t++) {
+      const tx = x0 + t * 2;
+      tiers.push(
+        { x0: tx - 0.46, x1: tx + 0.46, y0: y0 - 0.46, y1: y0 + 0.46, z0: 0, z1: 0.94, floors: 1, material: 'concrete', style: 'solid' },
+        { x0: tx - 0.43, x1: tx + 0.43, y0: y0 - 0.43, y1: y0 + 0.43, z0: 0.94, z1: 1.82, floors: 1, material: 'fuel', style: 'solid' }
+      );
+    }
+    registerProxyBuilding(
+      'Fuel Depot',
+      { kind: 'fuel', x0, y0, tanks },
+      tiers,
+      tanks * 2,
+      tanks * 2 * MATERIALS.fuel.value,
+      { zone, volatile: 'fuel' }
+    );
+  }
+
+  // Explosive Chain-Reaction Power Substation (steel transformer base + cyan ceramic insulator coils!)
+  function addSubstation(x0, y0, zone = 'town') {
+    const tiers = [
+      { x0: x0 - 0.48, x1: x0 + 1.48, y0: y0 - 0.48, y1: y0 + 1.48, z0: 0, z1: 0.94, floors: 1, material: 'steel', style: 'solid' },
+      { x0: x0 - 0.28, x1: x0 + 0.28, y0: y0 - 0.28, y1: y0 + 0.28, z0: 0.94, z1: 1.84, floors: 1, material: 'power', style: 'solid' },
+      { x0: x0 + 0.72, x1: x0 + 1.28, y0: y0 - 0.28, y1: y0 + 0.28, z0: 0.94, z1: 1.84, floors: 1, material: 'power', style: 'solid' },
+      { x0: x0 - 0.28, x1: x0 + 0.28, y0: y0 + 0.72, y1: y0 + 1.28, z0: 0.94, z1: 1.84, floors: 1, material: 'power', style: 'solid' },
+      { x0: x0 + 0.72, x1: x0 + 1.28, y0: y0 + 0.72, y1: y0 + 1.28, z0: 0.94, z1: 1.84, floors: 1, material: 'power', style: 'solid' },
+    ];
+    registerProxyBuilding(
+      'Power Substation',
+      { kind: 'substation', x0, y0 },
+      tiers,
+      8,
+      8 * MATERIALS.power.value,
+      { zone, volatile: 'power' }
+    );
+  }
+
+  // Elevated Architectural Water Tower (distinctive silhouette in suburbs & countryside!)
+  function addWaterTower(x0, y0, zone = 'suburb') {
+    const tiers = [
+      { x0: x0 - 0.24, x1: x0 + 0.24, y0: y0 - 0.24, y1: y0 + 0.24, z0: 0, z1: 3.76, floors: 4, material: 'steel', style: 'solid' },
+      { x0: x0 - 0.96, x1: x0 + 0.96, y0: y0 - 0.96, y1: y0 + 0.96, z0: 3.76, z1: 5.64, floors: 2, material: 'concrete', style: 'solid' },
+    ];
+    registerProxyBuilding(
+      'Water Tower',
+      { kind: 'watertower', x0, y0 },
+      tiers,
+      12,
+      12 * MATERIALS.steel.value,
+      { zone }
+    );
+  }
+
+  // Multi-pier bridges across EVERY river crossing + Grand Suspension Bridge near downtown!
+  let suspensionBuilt = false;
   for (const rv of rivers) {
     for (const r of roads) {
       if (r.axis === rv.axis) continue;
@@ -981,6 +1355,50 @@ export function generateCity(seed, presetId = 'metropolis', opts = {}) {
       if (inOtherRiver) continue;
 
       const spanHalf = Math.ceil(rv.width * 0.5) + 1;
+      const isMainCrossing = !suspensionBuilt && rv === rivers[0] && Math.abs(r.pos) <= 10;
+
+      if (isMainCrossing) {
+        suspensionBuilt = true;
+        const pylonOff = Math.max(2, spanHalf - 1);
+        const pylonH = 9 * 0.94;
+        const tiers = [];
+        for (const pSide of [-pylonOff, pylonOff]) {
+          for (const lateral of [-1, 1]) {
+            const px = rv.axis === 'x' ? rv.pos + pSide : r.pos + lateral;
+            const py = rv.axis === 'x' ? r.pos + lateral : rv.pos + pSide;
+            tiers.push({
+              x0: px - 0.36, x1: px + 0.36, y0: py - 0.36, y1: py + 0.36,
+              z0: 0, z1: pylonH, floors: 9, material: 'steel', style: 'solid',
+            });
+          }
+          const cx = rv.axis === 'x' ? rv.pos + pSide : r.pos;
+          const cy = rv.axis === 'x' ? r.pos : rv.pos + pSide;
+          tiers.push({
+            x0: cx - (rv.axis === 'x' ? 0.36 : 1.0),
+            x1: cx + (rv.axis === 'x' ? 0.36 : 1.0),
+            y0: cy - (rv.axis === 'x' ? 1.0 : 0.36),
+            y1: cy + (rv.axis === 'x' ? 1.0 : 0.36),
+            z0: pylonH - 1.88, z1: pylonH - 1.04, floors: 1, material: 'steel', style: 'solid',
+          });
+        }
+        const dx0 = rv.axis === 'x' ? rv.pos - spanHalf - 0.5 : r.pos - 1.0;
+        const dx1 = rv.axis === 'x' ? rv.pos + spanHalf + 0.5 : r.pos + 1.0;
+        const dy0 = rv.axis === 'x' ? r.pos - 1.0 : rv.pos - spanHalf - 0.5;
+        const dy1 = rv.axis === 'x' ? r.pos + 1.0 : rv.pos + spanHalf + 0.5;
+        tiers.push({ x0: dx0, x1: dx1, y0: dy0, y1: dy1, z0: 0.94, z1: 1.32, floors: 1, material: 'bridge', style: 'deck' });
+
+        const estCount = (spanHalf * 2 + 1) * 2 + 38;
+        registerProxyBuilding(
+          'Grand Suspension Bridge',
+          { kind: 'suspension', riverAxis: rv.axis, riverPos: rv.pos, roadPos: r.pos, spanHalf, pylonOff, pylonH },
+          tiers,
+          estCount,
+          estCount * MATERIALS.steel.value,
+          { zone: 'downtown', isSuspension: true }
+        );
+        continue;
+      }
+
       const tiers = [];
       for (const pierI of [-spanHalf, 0, spanHalf]) {
         const px = rv.axis === 'x' ? rv.pos + pierI : r.pos;
@@ -1012,10 +1430,11 @@ export function generateCity(seed, presetId = 'metropolis', opts = {}) {
   }
 
   // Radial Procedural World Parcels across the HUGE 360x360 Scape:
-  // Center (0,0) -> Taipei 101 | <36 -> Big Downtown City | 36..74 -> Town | 74..126 -> Suburbs | 126..180 -> Vast Countryside
+  // Center (0,0) -> Taipei 101 | <56 -> EXPANDED Downtown Megalopolis | 56..92 -> Town | 92..136 -> Suburbs | 136..180 -> Vast Countryside + Outliers!
   const xBounds = [-WORLD_HALF + 2, ...aveX, WORLD_HALF - 2];
   const yBounds = [-WORLD_HALF + 2, ...aveY, WORLD_HALF - 2];
-  let skybridgeBuilt = false;
+  let skybridgesBuilt = 0;
+  let stadiumBuilt = false;
 
   for (let xi = 0; xi < xBounds.length - 1; xi++) {
     for (let yi = 0; yi < yBounds.length - 1; yi++) {
@@ -1053,23 +1472,30 @@ export function generateCity(seed, presetId = 'metropolis', opts = {}) {
         if (includeTaipei101) {
           addTaipei101(0, 0);
         } else {
-          skybridgeBuilt = true;
+          skybridgesBuilt++;
           addSkybridgeLandmark(minX, minY, pw, pd);
         }
         continue;
       }
 
-      // 2. Adjacent Downtown Landmark Skybridge Citadel when Taipei 101 occupies the center
-      if (!skybridgeBuilt && xi === 8 && yi === 9 && pw >= 7 && pd >= 5) {
-        skybridgeBuilt = true;
+      // 2. Twin Skybridge Citadels flanking Downtown!
+      if (skybridgesBuilt < 2 && ((xi === 8 && yi === 9) || (xi === 11 && yi === 8) || (xi === 7 && yi === 10)) && pw >= 7 && pd >= 5) {
+        skybridgesBuilt++;
         addSkybridgeLandmark(minX, minY, pw, pd);
         continue;
       }
 
-      // 3. Scenic Civic Parks & Wooded Reserves
-      const isDowntownPark = (xi === 9 && yi === 8) || (xi === 10 && yi === 9 && rand() < 0.35);
-      const isTownPark = distCenter >= 34 && distCenter < 74 && rand() < 0.14;
-      const isSuburbWoods = distCenter >= 74 && distCenter < 126 && rand() < 0.2;
+      // 3. Architectural Sports Stadium Landmark in outer downtown belt!
+      if (!stadiumBuilt && distCenter >= 30 && distCenter <= 54 && pw >= 8 && pd >= 8) {
+        stadiumBuilt = true;
+        addStadium(minX, minY, pw, pd);
+        continue;
+      }
+
+      // 4. Scenic Civic Parks & Wooded Reserves
+      const isDowntownPark = (xi === 9 && yi === 8) || (xi === 10 && yi === 10 && rand() < 0.35);
+      const isTownPark = distCenter >= 56 && distCenter < 92 && rand() < 0.14;
+      const isSuburbWoods = distCenter >= 92 && distCenter < 136 && rand() < 0.18;
 
       if (isDowntownPark || isTownPark || isSuburbWoods) {
         parks.push({ minX: minX - 0.7, maxX: maxX + 0.7, minY: minY - 0.7, maxY: maxY + 0.7 });
@@ -1094,38 +1520,59 @@ export function generateCity(seed, presetId = 'metropolis', opts = {}) {
         continue;
       }
 
-      // ZONE 1: BIG DOWNTOWN CITY CORE (dist < 36) — Full dense towering architectural skyline!
-      if (distCenter < 36) {
+      // ZONE 1: EXPANDED BIG DOWNTOWN CITY CORE (dist < 56) — 2.4x larger dense architectural skyline + volatile chain-reaction props!
+      if (distCenter < 56) {
         const bw = Math.min(pw, 3 + Math.floor(rand() * 3)); // 3..5
         const bd = Math.min(pd, 3 + Math.floor(rand() * 3));
         const ox = minX + Math.floor((pw - bw) * 0.5);
         const oy = minY + Math.floor((pd - bd) * 0.5);
-        const coreBonus = Math.max(0, 26 - distCenter * 0.45);
-        const floors = clampFloors(Math.round(9 + coreBonus * 0.62 + rand() * 5), 8, presetId === 'megablocks' ? 19 : 24);
-        const mat = rand() > 0.35 ? 'glass' : rand() > 0.45 ? 'steel' : 'concrete';
-        addTower(ox, oy, bw, bd, floors, mat, rand() > 0.45 ? 'windows' : 'vertical', true, 'downtown');
+        const coreBonus = Math.max(0, 32 - distCenter * 0.42);
+        const floors = clampFloors(Math.round(8 + coreBonus * 0.58 + rand() * 6), 7, presetId === 'megablocks' ? 20 : 26);
+        const mat = rand() > 0.34 ? 'glass' : rand() > 0.45 ? 'steel' : 'concrete';
+        addTower(ox, oy, bw, bd, floors, mat, rand() > 0.42 ? 'windows' : 'vertical', true, 'downtown');
+
+        // Tuck occasional explosive Fuel Depots or Power Substations on spacious downtown parcel corners!
+        if (pw >= bw + 4 && rand() < 0.2) {
+          const px = ox >= minX + 3 ? minX + 1 : maxX - 2;
+          const py = Math.round(centerY);
+          if (rand() < 0.58) addFuelDepot(px, py, 2, 'downtown');
+          else addSubstation(px, py - 1, 'downtown');
+        }
         continue;
       }
 
-      // ZONE 2: MID-RISE TOWN RING (36 <= dist < 74) — Apartments, civic buildings & commercial blocks
-      if (distCenter < 74) {
+      // ZONE 2: MID-RISE TOWN RING (56 <= dist < 92) — Commercial blocks, apartments, occasional tall regional towers & depots!
+      if (distCenter < 92) {
         const townMats = ['plaster', 'concrete', 'accent', 'glass'];
         const pickTownMat = () => townMats[Math.floor(rand() * townMats.length)];
         const roll = rand();
 
-        if (roll < 0.46) {
+        if (roll < 0.14) {
+          // Occasional regional office tower / hotel rising out of the town belt!
+          const bw = Math.min(pw, 3 + Math.floor(rand() * 2));
+          const bd = Math.min(pd, 3 + Math.floor(rand() * 2));
+          const ox = minX + Math.floor((pw - bw) * 0.5);
+          const oy = minY + Math.floor((pd - bd) * 0.5);
+          const floors = clampFloors(Math.round(10 + rand() * 5), 10, 15);
+          addTower(ox, oy, bw, bd, floors, rand() > 0.4 ? 'glass' : 'steel', 'windows', true, 'town');
+        } else if (roll < 0.24) {
+          // Industrial energy block: Fuel Depot + Power Substation + warehouse!
+          addFuelDepot(minX + 1, minY + 1, Math.min(3, Math.floor(pw / 3)), 'town');
+          if (pd >= 6) addSubstation(maxX - 2, maxY - 2, 'town');
+          if (pw >= 8) addTower(Math.round(centerX) - 1, minY + 3, 3, 2, 3, 'steel', 'solid', false, 'town');
+        } else if (roll < 0.56) {
           const bw = Math.min(pw, 3 + Math.floor(rand() * 3));
           const bd = Math.min(pd, 3 + Math.floor(rand() * 3));
           const ox = minX + Math.floor((pw - bw) * 0.5);
           const oy = minY + Math.floor((pd - bd) * 0.5);
-          const floors = clampFloors(Math.round(5 + (74 - distCenter) * 0.16 + rand() * 4), 4, 11);
+          const floors = clampFloors(Math.round(5 + (92 - distCenter) * 0.15 + rand() * 4), 4, 11);
           addTower(ox, oy, bw, bd, floors, pickTownMat(), rand() > 0.5 ? 'windows' : 'solid', floors >= 9, 'town');
         } else if (pw >= 8) {
           const w1 = 3, w2 = 3;
           const d1 = Math.min(4, pd);
           const d2 = Math.min(3, pd);
-          const f1 = clampFloors(Math.round(4 + (74 - distCenter) * 0.12 + rand() * 3), 3, 9);
-          const f2 = clampFloors(Math.round(3 + (74 - distCenter) * 0.1 + rand() * 3), 3, 8);
+          const f1 = clampFloors(Math.round(4 + (92 - distCenter) * 0.12 + rand() * 3), 3, 9);
+          const f2 = clampFloors(Math.round(3 + (92 - distCenter) * 0.1 + rand() * 3), 3, 8);
           addTower(minX, minY + Math.floor((pd - d1) * 0.5), w1, d1, f1, pickTownMat(), 'windows', false, 'town');
           addTower(maxX - w2 + 1, minY + Math.floor((pd - d2) * 0.5), w2, d2, f2, pickTownMat(), 'windows', false, 'town');
         } else {
@@ -1140,18 +1587,38 @@ export function generateCity(seed, presetId = 'metropolis', opts = {}) {
       const wallMats = ['plaster', 'concrete', 'plaster', 'accent'];
       const roofMats = ['accent', 'steel', 'concrete'];
 
-      // ZONE 3: SPRAWLING LEAFY SUBURBS (74 <= dist < 126) — Spacious subdivisions, homes, yards & trees!
-      if (distCenter < 126) {
+      // ZONE 3: SPRAWLING LEAFY SUBURBS (92 <= dist < 136) — Homes, yards + occasional suburban mid-rise towers, gas stations & water towers!
+      if (distCenter < 136) {
         parks.push({ minX: minX - 0.6, maxX: maxX + 0.6, minY: minY - 0.6, maxY: maxY + 0.6 });
+
+        const subSpecial = rand();
+        if (subSpecial < 0.14 && pw >= 8 && pd >= 8) {
+          // Occasional suburban office plaza / apartment mid-rise + corner fuel station!
+          const bw = 3 + Math.floor(rand() * 2);
+          const bd = 3 + Math.floor(rand() * 2);
+          addTower(Math.round(centerX) - 1, Math.round(centerY) - 1, bw, bd, 6 + Math.floor(rand() * 5), rand() > 0.5 ? 'glass' : 'concrete', 'windows', true, 'suburb');
+          if (rand() < 0.55) addFuelDepot(minX + 1, minY + 1, 2, 'suburb');
+          else addWaterTower(maxX - 2, minY + 2, 'suburb');
+          addTree(minX + 2, maxY - 2);
+          continue;
+        }
+        if (subSpecial < 0.22 && pw >= 6 && pd >= 6) {
+          // Suburban water tower or neighborhood power substation + cottages!
+          if (rand() < 0.55) addWaterTower(Math.round(centerX), Math.round(centerY), 'suburb');
+          else addSubstation(Math.round(centerX) - 1, Math.round(centerY) - 1, 'suburb');
+          addSuburbanHouse(minX + 1, minY + 1, 2, 2, 1, 'plaster', 'accent');
+          addTree(maxX - 2, maxY - 2);
+          continue;
+        }
 
         if (pw >= 14 && pd >= 14) {
           const cols = [minX + 2, Math.round(centerX) - 1, maxX - 3];
           const rows = [minY + 2, maxY - 3];
           for (let ci = 0; ci < cols.length; ci++) {
             for (let ri = 0; ri < rows.length; ri++) {
-              if (rand() < 0.72) {
+              if (rand() < 0.74) {
                 addSuburbanHouse(
-                  cols[ci], rows[ri], 2, 2, rand() > 0.62 ? 2 : 1,
+                  cols[ci], rows[ri], 2, 2, rand() > 0.6 ? 2 : 1,
                   wallMats[Math.floor(rand() * wallMats.length)],
                   roofMats[Math.floor(rand() * roofMats.length)]
                 );
@@ -1170,9 +1637,9 @@ export function generateCity(seed, presetId = 'metropolis', opts = {}) {
             [maxX - 2, maxY - 2],
           ];
           for (const [hx, hy] of slots) {
-            if (rand() < 0.72) {
+            if (rand() < 0.74) {
               addSuburbanHouse(
-                hx, hy, 2, 2, rand() > 0.65 ? 2 : 1,
+                hx, hy, 2, 2, rand() > 0.62 ? 2 : 1,
                 wallMats[Math.floor(rand() * wallMats.length)],
                 roofMats[Math.floor(rand() * roofMats.length)]
               );
@@ -1195,20 +1662,35 @@ export function generateCity(seed, presetId = 'metropolis', opts = {}) {
         continue;
       }
 
-      // ZONE 4: VAST COUNTRYSIDE & EXURBAN SCAPE (dist >= 126 out to 180) — Open green meadows, farmsteads, silos & groves!
+      // ZONE 4: VAST COUNTRYSIDE & EXURBAN SCAPE (dist >= 136 out to 180) — Meadows, farmsteads + occasional outlier towers, resorts, warehouses & depots!
       parks.push({ minX: minX - 0.8, maxX: maxX + 0.8, minY: minY - 0.8, maxY: maxY + 0.8 });
       const countryRoll = rand();
 
-      if (countryRoll < 0.44) {
-        // Minimalist architectural farmstead: barn + farmhouse + optional tall grain silo!
+      if (countryRoll < 0.16 && pw >= 8 && pd >= 8) {
+        // Occasional Countryside Outlier: regional glass resort hotel, comms tower, or industrial depot!
+        const cx = Math.round(centerX);
+        const cy = Math.round(centerY);
+        if (rand() < 0.55) {
+          addTower(cx - 1, cy - 1, 3, 3, 7 + Math.floor(rand() * 6), rand() > 0.45 ? 'glass' : 'concrete', 'windows', true, 'countryside');
+          if (rand() < 0.5) addWaterTower(minX + 2, minY + 2, 'countryside');
+        } else {
+          addTower(cx - 2, cy - 1, 4, 3, 3 + Math.floor(rand() * 2), 'steel', 'solid', false, 'countryside');
+          addFuelDepot(minX + 2, maxY - 2, 2, 'countryside');
+          if (rand() < 0.5) addSubstation(maxX - 3, minY + 2, 'countryside');
+        }
+        addTree(minX + 2, minY + 2);
+        addTree(maxX - 2, maxY - 2);
+      } else if (countryRoll < 0.52) {
+        // Minimalist architectural farmstead: barn + farmhouse + tall grain silo / water tower!
         const fx = minX + 2 + Math.floor(rand() * Math.max(1, pw - 7));
         const fy = minY + 2 + Math.floor(rand() * Math.max(1, pd - 7));
         addSuburbanHouse(fx, fy, 3, 2, 1, 'accent', 'steel');
         if (fx + 4 <= maxX - 1 && rand() > 0.25) {
           addSuburbanHouse(fx + 4, fy, 2, 2, rand() > 0.5 ? 2 : 1, 'plaster', 'concrete');
         }
-        if (fy + 4 <= maxY - 1 && rand() > 0.4) {
-          addTower(fx, fy + 4, 2, 2, 4 + Math.floor(rand() * 3), 'steel', 'solid', false, 'countryside');
+        if (fy + 4 <= maxY - 1 && rand() > 0.32) {
+          if (rand() < 0.6) addTower(fx, fy + 4, 2, 2, 4 + Math.floor(rand() * 4), 'steel', 'solid', false, 'countryside');
+          else addWaterTower(fx + 1, fy + 4, 'countryside');
         }
         for (let t = 0; t < 3; t++) {
           const tx = minX + 1 + Math.floor(rand() * Math.max(1, pw - 2));
@@ -1216,7 +1698,10 @@ export function generateCity(seed, presetId = 'metropolis', opts = {}) {
           if (Math.abs(tx - fx) > 3 || Math.abs(ty - fy) > 3) addTree(tx, ty);
         }
       } else if (countryRoll < 0.78) {
-        // Quiet pastoral woodland / orchard meadow
+        // Quiet pastoral woodland / orchard meadow + occasional lone cabin or water tower
+        if (rand() < 0.35) {
+          addSuburbanHouse(Math.round(centerX) - 1, Math.round(centerY) - 1, 2, 2, 1, 'plaster', 'accent');
+        }
         const treeCount = 4 + Math.floor(rand() * 4);
         for (let t = 0; t < treeCount; t++) {
           const tx = minX + 2 + Math.floor(rand() * Math.max(1, pw - 4));
@@ -1224,10 +1709,13 @@ export function generateCity(seed, presetId = 'metropolis', opts = {}) {
           addTree(tx, ty);
         }
       } else {
-        // Distant countryside hamlet / village cluster
+        // Distant countryside hamlet / village cluster + gas station
         addSuburbanHouse(minX + 2, minY + 2, 2, 2, 1, 'plaster', 'accent');
         if (maxX - 3 > minX + 4) {
           addSuburbanHouse(maxX - 3, maxY - 3, 2, 2, 2, 'concrete', 'steel');
+        }
+        if (rand() < 0.45 && pw >= 8) {
+          addFuelDepot(Math.round(centerX) - 1, minY + 2, 2, 'countryside');
         }
         addTree(Math.round(centerX), Math.round(centerY));
         if (rand() > 0.4) addTree(minX + 2, maxY - 2);

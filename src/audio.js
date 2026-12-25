@@ -515,6 +515,108 @@ export class SoundEngine {
     }
   }
 
+  playLightning() {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Sharp electric crackle + rolling thunder snap!
+    if (this.noiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(2600, now);
+      bp.frequency.exponentialRampToValueAtTime(160, now + 0.55);
+      bp.Q.value = 1.2;
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.42, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.master);
+      src.start(now);
+      src.stop(now + 0.62);
+    }
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(1400, now);
+    osc.frequency.exponentialRampToValueAtTime(65, now + 0.24);
+    g.gain.setValueAtTime(0.24, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    osc.connect(g);
+    g.connect(this.master);
+    osc.start(now);
+    osc.stop(now + 0.3);
+  }
+
+  playTornado() {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(220, now);
+    bp.frequency.linearRampToValueAtTime(520, now + 0.9);
+    bp.frequency.linearRampToValueAtTime(280, now + 2.2);
+    bp.Q.value = 2.2;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.01, now);
+    g.gain.linearRampToValueAtTime(0.26, now + 0.35);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 2.3);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.master);
+    src.start(now);
+    src.stop(now + 2.35);
+  }
+
+  playImplosion(burst = false) {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    if (!burst) {
+      // Vacuum inward suck drop
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(240, now);
+      osc.frequency.exponentialRampToValueAtTime(36, now + 1.05);
+      g.gain.setValueAtTime(0.02, now);
+      g.gain.linearRampToValueAtTime(0.32, now + 0.95);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 1.12);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(now);
+      osc.stop(now + 1.15);
+    } else {
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(160, now);
+      osc.frequency.exponentialRampToValueAtTime(24, now + 0.45);
+      g.gain.setValueAtTime(0.48, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(now);
+      osc.stop(now + 0.52);
+    }
+  }
+
+  playBoulder() {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(92, now);
+    osc.frequency.exponentialRampToValueAtTime(42, now + 0.55);
+    g.gain.setValueAtTime(0.36, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
+    osc.connect(g);
+    g.connect(this.master);
+    osc.start(now);
+    osc.stop(now + 0.62);
+  }
+
   playVortex() {
     if (this.muted || !this.ctx) return;
     const now = this.ctx.currentTime;

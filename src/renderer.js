@@ -380,10 +380,16 @@ export class IsoRenderer {
       pushDraw('direct', camera.depth(p.x, p.y, p.z) + 0.4, p, 0, 0, 0);
     }
 
-    // Kinetic Rams
+    // Kinetic Rams & Mega Boulders
     for (let i = 0; i < weapons.rams.length; i++) {
       const r = weapons.rams[i];
       pushDraw('ram', camera.depth(r.x, r.y, r.z) + 0.3, r, 0, 0, 0);
+    }
+    if (weapons.boulders) {
+      for (let i = 0; i < weapons.boulders.length; i++) {
+        const b = weapons.boulders[i];
+        pushDraw('boulder', camera.depth(b.x, b.y, b.z) + 0.35, b, 0, 0, 0);
+      }
     }
 
     // Particles
@@ -430,22 +436,30 @@ export class IsoRenderer {
         case 'ram':
           this._drawRam(ctx, item.obj, camera, theme);
           break;
+        case 'boulder':
+          this._drawBoulder(ctx, item.obj, camera, theme);
+          break;
         case 'particle':
           this._drawParticle(ctx, item.obj, camera, theme);
           break;
       }
     }
 
-    // 8. Foreground weapon overlays: Railgun beams, Shock Walls, Plasma Saw, Bunker Drills, C4, Orbital Laser, Jets, Singularities, Mushrooms, Hold-to-Aim
+    // 8. Foreground weapon overlays & architectural suspension cables
+    this._drawSuspensionCables(ctx, world.city, camera, theme, visMinX, visMaxX, visMinY, visMaxY);
     this._drawRailBeams(ctx, weapons, camera, theme);
     this._drawSonicWalls(ctx, weapons, camera, theme);
     this._drawSawOverlay(ctx, weapons, camera, theme);
+    this._drawLaserGrids(ctx, weapons, camera, theme);
     this._drawDrills(ctx, weapons, camera, theme);
     this._drawC4Overlay(ctx, weapons, camera, theme);
     this._drawTethers(ctx, weapons, camera, theme);
     this._drawLaserOverlay(ctx, weapons, camera, theme);
+    this._drawElectricArcs(ctx, world, camera, theme);
     this._drawJetsOverlay(ctx, weapons, camera, theme);
     this._drawVortexOverlay(ctx, weapons, camera, theme);
+    this._drawTornadoes(ctx, weapons, camera, theme);
+    this._drawImplosions(ctx, weapons, camera, theme);
     this._drawGravityBombs(ctx, weapons, camera, theme);
     this._drawMushroomsOverlay(ctx, weapons, camera, theme);
     this._drawAimPreview(ctx, weapons, camera, theme, false);
@@ -1213,23 +1227,37 @@ export class IsoRenderer {
 
     const fadeAlpha = clamp(alpha, 0, 1);
     if (fadeAlpha < 0.99) ctx.globalAlpha = fadeAlpha;
-    ctx.fillStyle = r.scorch > 0.02 ? mixHex(pal.right, theme.scorch, r.scorch * 0.65) : pal.right;
     ctx.strokeStyle = theme.ink;
     ctx.lineWidth = 0.85 * lineScale;
 
-    for (let i = 0; i < 4; i++) {
-      const ni = (i + 1) & 3;
-      if (_rubBotY[i] + _rubBotY[ni] >= _rubTopY[i] + _rubTopY[ni]) {
-        ctx.beginPath();
-        ctx.moveTo(_rubTopX[i], _rubTopY[i]);
-        ctx.lineTo(_rubTopX[ni], _rubTopY[ni]);
-        ctx.lineTo(_rubBotX[ni], _rubBotY[ni]);
-        ctx.lineTo(_rubBotX[i], _rubBotY[i]);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-      }
-    }
+    // Pick the single front-facing face from each opposite vertical pair (0-1 vs 2-3, and 1-2 vs 3-0)
+    const fA = (_rubTopY[0] + _rubTopY[1] >= _rubTopY[2] + _rubTopY[3]) ? 0 : 2;
+    const fB = (_rubTopY[1] + _rubTopY[2] >= _rubTopY[3] + _rubTopY[0]) ? 1 : 3;
+    const fAn = (fA + 1) & 3;
+    const fBn = (fB + 1) & 3;
+    const leftFill = r.scorch > 0.02 ? mixHex(pal.left, theme.scorch, r.scorch * 0.62) : pal.left;
+    const rightFill = r.scorch > 0.02 ? mixHex(pal.right, theme.scorch, r.scorch * 0.65) : pal.right;
+    const aIsLeft = (_rubTopX[fA] + _rubTopX[fAn]) <= (_rubTopX[fB] + _rubTopX[fBn]);
+
+    ctx.fillStyle = aIsLeft ? leftFill : rightFill;
+    ctx.beginPath();
+    ctx.moveTo(_rubTopX[fA], _rubTopY[fA]);
+    ctx.lineTo(_rubTopX[fAn], _rubTopY[fAn]);
+    ctx.lineTo(_rubBotX[fAn], _rubBotY[fAn]);
+    ctx.lineTo(_rubBotX[fA], _rubBotY[fA]);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = aIsLeft ? rightFill : leftFill;
+    ctx.beginPath();
+    ctx.moveTo(_rubTopX[fB], _rubTopY[fB]);
+    ctx.lineTo(_rubTopX[fBn], _rubTopY[fBn]);
+    ctx.lineTo(_rubBotX[fBn], _rubBotY[fBn]);
+    ctx.lineTo(_rubBotX[fB], _rubBotY[fB]);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
 
     ctx.beginPath();
     ctx.moveTo(_rubTopX[0], _rubTopY[0]);
@@ -2654,8 +2682,8 @@ export class IsoRenderer {
 
     // Crisp minimalist targeting reticle
     const pt = camera.project(target.x, target.y, target.z);
-    const activeAccent = weapons.aiming || w.id === 'nuke' || w.id === 'laser' || w.id === 'c4' || w.id === 'railgun' || w.id === 'tether' || w.id === 'fault' || w.id === 'ice' || w.id === 'gravbomb';
-    const col = activeAccent ? accentColor : theme.ink;
+    const activeAccent = weapons.aiming || w.id === 'nuke' || w.id === 'laser' || w.id === 'c4' || w.id === 'railgun' || w.id === 'tether' || w.id === 'fault' || w.id === 'ice' || w.id === 'gravbomb' || w.id === 'lightning' || w.id === 'lasergrid' || w.id === 'implosion';
+    const col = w.id === 'lightning' ? theme.ice : activeAccent ? accentColor : theme.ink;
     ctx.strokeStyle = col;
     ctx.lineWidth = weapons.aiming ? 1.75 : 1.3;
     const r = weapons.aiming ? 9 : 7;
@@ -2677,6 +2705,277 @@ export class IsoRenderer {
     ctx.fillStyle = col;
     ctx.fill();
 
+    ctx.restore();
+  }
+
+  // Delicate architectural suspension cables on intact Grand Suspension Bridges!
+  _drawSuspensionCables(ctx, city, camera, theme, visMinX, visMaxX, visMinY, visMaxY) {
+    ctx.save();
+    ctx.strokeStyle = theme.ink;
+    ctx.lineWidth = 1.0;
+    forEachSectorBuilding(city, visMinX, visMaxX, visMinY, visMaxY, (bldg) => {
+      if (!bldg.isSuspension || bldg.fractured) return;
+      const bp = bldg.blueprint;
+      if (!bp) return;
+      const { riverAxis, riverPos, roadPos, spanHalf, pylonOff, pylonH } = bp;
+      const topZ = pylonH - 0.5;
+      const deckZ = 1.32;
+
+      for (const lat of [-1, 1]) {
+        const ptA = (s, z) =>
+          riverAxis === 'x'
+            ? camera.project(riverPos + s, roadPos + lat, z)
+            : camera.project(roadPos + lat, riverPos + s, z);
+
+        const pEndL = ptA(-spanHalf, deckZ);
+        const pTowerL = ptA(-pylonOff, topZ);
+        const pMid = ptA(0, deckZ + 1.4);
+        const pTowerR = ptA(pylonOff, topZ);
+        const pEndR = ptA(spanHalf, deckZ);
+
+        // Main sweeping catenary suspension cables
+        ctx.globalAlpha = 0.72;
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.moveTo(pEndL.x, pEndL.y);
+        ctx.lineTo(pTowerL.x, pTowerL.y);
+        ctx.quadraticCurveTo(pMid.x, pMid.y, pTowerR.x, pTowerR.y);
+        ctx.lineTo(pEndR.x, pEndR.y);
+        ctx.stroke();
+
+        // Crisp vertical suspender wires
+        ctx.globalAlpha = 0.34;
+        ctx.lineWidth = 0.75;
+        ctx.beginPath();
+        for (let s = -pylonOff + 1; s < pylonOff; s++) {
+          const u = (s + pylonOff) / (pylonOff * 2);
+          const cableZ = (1 - u) * (1 - u) * topZ + 2 * (1 - u) * u * (deckZ + 1.4) + u * u * topZ;
+          const pTop = ptA(s, cableZ);
+          const pBot = ptA(s, deckZ);
+          ctx.moveTo(pTop.x, pTop.y);
+          ctx.lineTo(pBot.x, pBot.y);
+        }
+        ctx.stroke();
+      }
+    });
+    ctx.restore();
+  }
+
+  // Colossal architectural rolling Mega Boulder monolith sphere
+  _drawBoulder(ctx, b, camera, theme) {
+    const sh = camera.project(b.x, b.y, 0.05);
+    const pxR = b.r * camera.zoom * 0.62;
+
+    ctx.save();
+    ctx.fillStyle = theme.shadow;
+    ctx.beginPath();
+    ctx.ellipse(sh.x, sh.y, pxR * 1.08, pxR * 0.52, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    const p = camera.project(b.x, b.y, b.z);
+    ctx.fillStyle = this.themeName === 'light' ? '#d7d4c9' : '#2b303a';
+    ctx.strokeStyle = theme.ink;
+    ctx.lineWidth = 2.1;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, pxR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Rolling architectural meridian contour bands & vermilion equator stripe
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, pxR - 1, 0, Math.PI * 2);
+    ctx.clip();
+    const ang = b.rollAngle;
+    ctx.strokeStyle = theme.inkSoft;
+    ctx.lineWidth = 1.25;
+    for (let k = 0; k < 3; k++) {
+      const a = ang + (k * Math.PI) / 3;
+      ctx.beginPath();
+      ctx.ellipse(p.x, p.y, pxR * Math.abs(Math.cos(a)), pxR, Math.atan2(b.ny, b.nx), 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = theme.vermilion;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.ellipse(p.x, p.y, pxR, pxR * 0.32, Math.atan2(b.ny, b.nx) + Math.sin(ang) * 0.4, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+    ctx.restore();
+  }
+
+  // Sweeping Crisscross Orbital Laser Grid dicing a district into cubes!
+  _drawLaserGrids(ctx, weapons, camera, theme) {
+    if (!weapons.laserGrids || weapons.laserGrids.length === 0) return;
+    ctx.save();
+    for (let i = 0; i < weapons.laserGrids.length; i++) {
+      const lg = weapons.laserGrids[i];
+      const u = clamp(lg.age / lg.duration, 0, 1);
+      const alpha = u > 0.8 ? (1 - u) / 0.2 : 1;
+      const sweepZ = (1 - u) * 26;
+      const h = lg.half;
+      const step = 3.8;
+
+      // Ground perimeter box
+      ctx.globalAlpha = alpha * 0.55;
+      ctx.strokeStyle = theme.vermilion;
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([5, 4]);
+      const g0 = camera.project(lg.x - h, lg.y - h, 0.08);
+      const g1 = camera.project(lg.x + h, lg.y - h, 0.08);
+      const g2 = camera.project(lg.x + h, lg.y + h, 0.08);
+      const g3 = camera.project(lg.x - h, lg.y + h, 0.08);
+      ctx.beginPath();
+      ctx.moveTo(g0.x, g0.y); ctx.lineTo(g1.x, g1.y); ctx.lineTo(g2.x, g2.y); ctx.lineTo(g3.x, g3.y); ctx.closePath();
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Descending laser lattice cage at sweepZ
+      ctx.globalAlpha = alpha * 0.92;
+      ctx.strokeStyle = theme.vermilion;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      for (let off = -step * 2; off <= step * 2 + 0.1; off += step) {
+        if (Math.abs(off) > h) continue;
+        const xa = camera.project(lg.x + off, lg.y - h, sweepZ);
+        const xb = camera.project(lg.x + off, lg.y + h, sweepZ);
+        ctx.moveTo(xa.x, xa.y); ctx.lineTo(xb.x, xb.y);
+        const ya = camera.project(lg.x - h, lg.y + off, sweepZ);
+        const yb = camera.project(lg.x + h, lg.y + off, sweepZ);
+        ctx.moveTo(ya.x, ya.y); ctx.lineTo(yb.x, yb.y);
+      }
+      ctx.stroke();
+
+      // White-hot inner laser core threads
+      ctx.globalAlpha = alpha * 0.85;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.0;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Jagged High-Voltage Lightning & Substation Chain Arcs!
+  _drawElectricArcs(ctx, world, camera, theme) {
+    if (!world.electricArcs || world.electricArcs.length === 0) return;
+    ctx.save();
+    for (let i = 0; i < world.electricArcs.length; i++) {
+      const a = world.electricArcs[i];
+      if (a.age < 0) continue;
+      const alpha = clamp(1 - a.age / a.duration, 0, 1);
+      if (alpha <= 0.02) continue;
+
+      const segs = 7;
+      const pts = [];
+      for (let s = 0; s <= segs; s++) {
+        const t = s / segs;
+        const j = s === 0 || s === segs ? 0 : (Math.sin(s * 19.3 + i * 7.1 + Math.floor(this.time * 40)) * 1.15);
+        const j2 = s === 0 || s === segs ? 0 : (Math.cos(s * 13.7 + i * 5.3 + Math.floor(this.time * 40)) * 1.15);
+        const wx = a.x0 + (a.x1 - a.x0) * t + j;
+        const wy = a.y0 + (a.y1 - a.y0) * t + j2;
+        const wz = a.z0 + (a.z1 - a.z0) * t + (s === 0 || s === segs ? 0 : j * 0.5);
+        pts.push(camera.project(wx, wy, wz));
+      }
+
+      // Outer cyan lightning aura
+      ctx.globalAlpha = alpha * 0.9;
+      ctx.strokeStyle = theme.ice;
+      ctx.lineWidth = 4.6 * alpha;
+      ctx.beginPath();
+      for (let s = 0; s < pts.length; s++) {
+        if (s === 0) ctx.moveTo(pts[s].x, pts[s].y);
+        else ctx.lineTo(pts[s].x, pts[s].y);
+      }
+      ctx.stroke();
+
+      // White-hot jagged bolt core
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.8 * alpha;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Towering Minimalist Contour-Ring Tornado Cyclone Funnel!
+  _drawTornadoes(ctx, weapons, camera, theme) {
+    if (!weapons.tornadoes || weapons.tornadoes.length === 0) return;
+    ctx.save();
+    for (let i = 0; i < weapons.tornadoes.length; i++) {
+      const tw = weapons.tornadoes[i];
+      const u = clamp(tw.age / tw.duration, 0, 1);
+      const fade = u > 0.85 ? (1 - u) / 0.15 : clamp(tw.age / 0.3, 0, 1);
+      const rings = 14;
+
+      for (let k = 0; k < rings; k++) {
+        const f = k / (rings - 1);
+        const z = 0.4 + f * 22.0;
+        const r = (1.6 + f * f * 5.4) * fade;
+        const wobX = Math.sin(tw.spin * 0.7 + f * 4.5) * (0.5 + f * 1.8);
+        const wobY = Math.cos(tw.spin * 0.65 + f * 4.2) * (0.5 + f * 1.8);
+
+        ctx.globalAlpha = fade * (0.28 + (1 - f * 0.45) * 0.55);
+        ctx.strokeStyle = k % 4 === 0 ? theme.vermilion : theme.ink;
+        ctx.lineWidth = k % 4 === 0 ? 1.8 : 1.15;
+        this._strokeIsoCircle(ctx, camera, tw.x + wobX, tw.y + wobY, z, r, 22);
+      }
+    }
+    ctx.restore();
+  }
+
+  // Black-Hole Implosion Core collapsing inward -> exploding outward!
+  _drawImplosions(ctx, weapons, camera, theme) {
+    if (!weapons.implosions || weapons.implosions.length === 0) return;
+    ctx.save();
+    for (let i = 0; i < weapons.implosions.length; i++) {
+      const imp = weapons.implosions[i];
+      const pt = camera.project(imp.x, imp.y, imp.z);
+
+      if (imp.age < imp.suckDur) {
+        const u = clamp(imp.age / imp.suckDur, 0, 1);
+        const invR = imp.radius * (1 - u * 0.82);
+
+        // Contracting vacuum ring
+        ctx.globalAlpha = 0.85;
+        ctx.strokeStyle = theme.ink;
+        ctx.lineWidth = 2.0;
+        ctx.setLineDash([5, 4]);
+        this._strokeIsoCircle(ctx, camera, imp.x, imp.y, 0.12, invR, 30);
+        ctx.setLineDash([]);
+
+        // 8 inward suction vector rays
+        ctx.strokeStyle = theme.vermilion;
+        ctx.lineWidth = 1.4;
+        for (let k = 0; k < 8; k++) {
+          const ang = (k / 8) * Math.PI * 2 + this.time * 2.2;
+          const rOut = 28 + (1 - u) * 65;
+          const rIn = 10 + u * 8;
+          ctx.beginPath();
+          ctx.moveTo(pt.x + Math.cos(ang) * rOut, pt.y + Math.sin(ang) * rOut * 0.65);
+          ctx.lineTo(pt.x + Math.cos(ang) * rIn, pt.y + Math.sin(ang) * rIn * 0.65);
+          ctx.stroke();
+        }
+
+        // Dense growing pitch-black crushed core
+        const coreR = (8 + u * 16) * clamp(camera.zoom / 12, 0.7, 1.4);
+        ctx.globalAlpha = 0.96;
+        ctx.fillStyle = '#090a0d';
+        ctx.strokeStyle = theme.vermilion;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, coreR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        const bU = clamp((imp.age - imp.suckDur) / Math.max(0.08, imp.endDur - imp.suckDur), 0, 1);
+        ctx.globalAlpha = (1 - bU) * 0.9;
+        ctx.strokeStyle = theme.ink;
+        ctx.lineWidth = 4.5 * (1 - bU);
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, (14 + bU * 110) * clamp(camera.zoom / 12, 0.7, 1.4), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
     ctx.restore();
   }
 }
